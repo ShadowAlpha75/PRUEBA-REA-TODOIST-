@@ -242,7 +242,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const syncUpsert = useCallback(
-    (col: 'projects' | 'sections' | 'tasks' | 'labels' | 'filters' | 'activity', item: { id: string }) => {
+    <T extends { id: string }>(
+      col: 'projects' | 'sections' | 'tasks' | 'labels' | 'filters' | 'activity',
+      item: T
+    ) => {
       const uid = userRef.current?.uid;
       if (uid) {
         void cloudUpsertItem(uid, col, item).catch((err: Error) => setCloudError(err.message));
