@@ -1,0 +1,113 @@
+:root {
+  /* Tipografía */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+
+  /* Superficies - Tema claro cálido inspirado en Todoist */
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #faf8f6;
+  --bg-surface: #ffffff;
+  --bg-surface-muted: #f5f3ef;
+  --bg-hover: #efece6;
+  --bg-active: #ffefe5;
+  --bg-elevated: #ffffff;
+  --bg-overlay: rgba(20, 18, 16, 0.42);
+
+  /* Bordes y divisores */
+  --border-subtle: #eceae6;
+  --border-strong: #d8d4cd;
+
+  /* Texto */
+  --text-primary: #202020;
+  --text-secondary: #666460;
+  --text-tertiary: #8d8a84;
+  --text-inverse: #ffffff;
+
+  /* Acento de marca Tasks Done */
+  --accent: #d1453b;
+  --accent-hover: #b8372e;
+  --accent-soft: #ffefe5;
+  --accent-text: #d1453b;
+
+  /* Prioridades oficiales */
+  --p1: #d1453b;
+  --p2: #eb8909;
+  --p3: #246fe0;
+  --p4: #808080;
+
+  /* Colores de fecha */
+  --date-overdue: #d1453b;
+  --date-today: #058527;
+  --date-tomorrow: #ad6200;
+  --date-soon: #692fc2;
+  --date-future: #666460;
+
+  /* Estados */
+  --success: #058527;
+  --success-soft: rgba(5, 133, 39, 0.1);
+  --warning: #b45309;
+  --warning-soft: rgba(235, 137, 9, 0.12);
+  --info: #246fe0;
+  --info-soft: rgba(36, 111, 224, 0.1);
+  --danger: #d1453b;
+  --danger-soft: rgba(209, 69, 59, 0.1);
+
+  /* Sombras */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.14), 0 4px 10px rgba(0, 0, 0, 0.06);
+
+  /* Radios y dimensiones */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  --sidebar-width: 268px;
+  --topbar-height: 52px;
+  --transition-fast: 140ms cubic-bezier(0.2, 0.6, 0.3, 1);
+  --transition-med: 220ms cubic-bezier(0.2, 0.6, 0.3, 1);
+}
+
+[data-theme='dark'] {
+  --bg-canvas: #1e1e1e;
+  --bg-sidebar: #262626;
+  --bg-surface: #262626;
+  --bg-surface-muted: #2d2d2d;
+  --bg-hover: #333333;
+  --bg-active: rgba(209, 69, 59, 0.18);
+  --bg-elevated: #2c2c2c;
+  --bg-overlay: rgba(0, 0, 0, 0.62);
+
+  --border-subtle: #343434;
+  --border-strong: #474747;
+
+  --text-primary: #ededed;
+  --text-secondary: #a8a6a2;
+  --text-tertiary: #7d7b77;
+  --text-inverse: #1e1e1e;
+
+  --accent: #e05a4f;
+  --accent-hover: #eb6d63;
+  --accent-soft: rgba(224, 90, 79, 0.16);
+  --accent-text: #f07b72;
+
+  --date-overdue: #f07b72;
+  --date-today: #4ade80;
+  --date-tomorrow: #fbbf24;
+  --date-soon: #f59e0b;
+  --date-future: #a8a6a2;
+
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.14);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.14);
+  --danger: #f07b72;
+  --danger-soft: rgba(240, 123, 114, 0.14);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.6);
+}
