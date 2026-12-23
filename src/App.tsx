@@ -49,6 +49,8 @@ const WorkspaceShell: React.FC = () => {
     setNav,
     openQuickAdd,
     setSearchOpen,
+    cloudUser,
+    setCloudModalOpen,
     getViewPref,
     updateViewPref,
     updateProject,
@@ -576,6 +578,17 @@ const WorkspaceShell: React.FC = () => {
                 pref={pref}
                 onChange={(patch) => updateViewPref(viewKey, patch)}
               />
+            )}
+            {!cloudUser && (
+              <button
+                type="button"
+                id="btn-topbar-google-signin"
+                className="btn btn-secondary btn-sm"
+                style={{ whiteSpace: 'nowrap' }}
+                onClick={() => setCloudModalOpen(true)}
+              >
+                Iniciar sesión
+              </button>
             )}
             <button
               type="button"

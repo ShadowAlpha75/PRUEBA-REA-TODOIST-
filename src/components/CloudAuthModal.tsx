@@ -1,16 +1,48 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CheckCircle2, ChevronDown, Cloud, LogOut, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, Cloud, ExternalLink, LogOut, RefreshCw, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { SPRING_UI } from '../lib/physics';
-import { loginWithEmail, loginWithGoogle, registerWithEmail } from '../services/firebase';
+import {
+  isEmbeddedFrame,
+  isPopupFallbackError,
+  loginWithGoogle,
+} from '../services/firebase';
+
+const GoogleMark: React.FC = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+    />
+  </svg>
+);
+
+function formatCloudErrorMessage(raw: string | null): string | null {
+  if (!raw) return null;
+  if (raw.trim().startsWith('{')) {
+    return 'No se pudo acceder a tus datos sincronizados. Vuelve a iniciar sesión e inténtalo de nuevo.';
+  }
+  return raw;
+}
 
 export const CloudAuthModal: React.FC = () => {
   const {
     cloudModalOpen,
     setCloudModalOpen,
-    firebaseConfigured,
     cloudUser,
     cloudSyncing,
     cloudError,
@@ -19,19 +51,22 @@ export const CloudAuthModal: React.FC = () => {
     migrateLocalToCloud,
     signOutCloud,
     data,
-    pushToast,
     pushEscapeHandler,
   } = useApp();
 
   const cardRef = useRef<HTMLDivElement>(null);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showBrowserFallback, setShowBrowserFallback] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  const embedded = isEmbeddedFrame();
 
   useFocusTrap(cardRef, cloudModalOpen);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [cloudUser?.photoURL]);
 
   useEffect(() => {
     if (!cloudModalOpen) return undefined;
@@ -40,37 +75,36 @@ export const CloudAuthModal: React.FC = () => {
 
   const handleGoogle = async () => {
     setFormError(null);
+    setShowBrowserFallback(false);
     setBusy(true);
     try {
-      await loginWithGoogle();
-      pushToast('Sesión iniciada con Google');
+      const signedIn = await loginWithGoogle();
+      if (!signedIn) return;
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Error al iniciar sesión con Google.');
+      if (isPopupFallbackError(err)) {
+        setShowBrowserFallback(true);
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+          setFormError('Se cerró la ventana de acceso antes de completar el inicio de sesión.');
+        } else {
+          setFormError(
+            'El navegador bloqueó la ventana de Google. Abre la aplicación en una pestaña nueva para iniciar sesión.'
+          );
+        }
+      } else {
+        setFormError(err instanceof Error ? err.message : 'Error al iniciar sesión con Google.');
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const handleEmailSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    setBusy(true);
-    try {
-      if (authMode === 'login') {
-        await loginWithEmail(email, password);
-        pushToast('Sesión iniciada correctamente');
-      } else {
-        await registerWithEmail(email, password, displayName);
-        pushToast('Cuenta creada correctamente');
-      }
-      setEmail('');
-      setPassword('');
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Error de autenticación.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const initials = (cloudUser?.displayName || cloudUser?.email || 'TD').slice(0, 2).toUpperCase();
+  const visibleError = formError || formatCloudErrorMessage(cloudError);
+  const externalUrl = typeof window !== 'undefined' ? window.location.href : '#';
 
   return (
     <AnimatePresence>
@@ -88,7 +122,7 @@ export const CloudAuthModal: React.FC = () => {
             className="modal-card sm"
             role="dialog"
             aria-modal="true"
-            aria-label="Sincronización en la nube"
+            aria-label="Cuenta de Google y sincronización"
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 6 }}
@@ -100,7 +134,7 @@ export const CloudAuthModal: React.FC = () => {
                 className="modal-title"
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
               >
-                <Cloud size={18} color="var(--accent)" aria-hidden="true" /> Cuenta y nube
+                <Cloud size={18} color="var(--accent)" aria-hidden="true" /> Cuenta de Google
               </h2>
               <button
                 type="button"
@@ -113,9 +147,9 @@ export const CloudAuthModal: React.FC = () => {
             </div>
 
             <div className="modal-body">
-              {(formError || cloudError) && (
+              {visibleError && (
                 <div className="alert-banner danger" style={{ marginBottom: 12 }}>
-                  {formError || cloudError}
+                  {visibleError}
                 </div>
               )}
 
@@ -162,12 +196,75 @@ export const CloudAuthModal: React.FC = () => {
                 </div>
               ) : cloudUser ? (
                 <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      marginBottom: 14,
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: '50%',
+                        overflow: 'hidden',
+                        background: 'var(--accent)',
+                        color: '#ffffff',
+                        display: 'grid',
+                        placeItems: 'center',
+                        fontWeight: 700,
+                        fontSize: 'var(--text-body)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {cloudUser.photoURL && !avatarFailed ? (
+                        <img
+                          src={cloudUser.photoURL}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          onError={() => setAvatarFailed(true)}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        initials
+                      )}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 600,
+                          color: 'var(--text-primary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {cloudUser.displayName || cloudUser.email}
+                      </div>
+                      {cloudUser.email && (
+                        <div
+                          style={{
+                            fontSize: 'var(--text-sm)',
+                            color: 'var(--text-secondary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {cloudUser.email}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="alert-banner success" style={{ marginBottom: 14 }}>
                     <CheckCircle2 size={17} aria-hidden="true" />
                     <div>
-                      <strong>Conectado como {cloudUser.displayName || cloudUser.email}</strong>
+                      <strong>Sincronizado entre dispositivos</strong>
                       <div style={{ fontSize: 'var(--text-sm)' }}>
-                        Tus tareas, proyectos y estadísticas se sincronizan automáticamente.
+                        Tus tareas, proyectos, filtros y reportes se actualizan automáticamente.
                       </div>
                     </div>
                   </div>
@@ -179,7 +276,7 @@ export const CloudAuthModal: React.FC = () => {
                       onClick={() => void migrateLocalToCloud()}
                     >
                       <RefreshCw size={14} aria-hidden="true" />{' '}
-                      {cloudSyncing ? 'Sincronizando...' : 'Volver a subir datos locales'}
+                      {cloudSyncing ? 'Sincronizando...' : 'Sincronizar ahora'}
                     </button>
                     <button
                       type="button"
@@ -190,130 +287,73 @@ export const CloudAuthModal: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              ) : !firebaseConfigured ? (
-                <div style={{ fontSize: 'var(--text-body)' }}>
-                  <div className="alert-banner warning" style={{ marginBottom: 12 }}>
-                    <div>
-                      <strong>Guardado local activo</strong>
-                      <div style={{ marginTop: 2 }}>
-                        Todas tus tareas se guardan en este dispositivo y funcionan incluso sin
-                        conexión. La sincronización entre dispositivos no está activada en esta
-                        copia.
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: 'var(--text-body)',
+                      color: 'var(--text-secondary)',
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    Inicia sesión con tu cuenta de Google para mantener tus tareas, proyectos,
+                    filtros y reportes sincronizados entre ordenador y móvil.
+                  </p>
+
+                  {embedded && (
+                    <div className="alert-banner warning">
+                      <div>
+                        <strong>Vista integrada detectada</strong>
+                        <div style={{ marginTop: 2, fontSize: 'var(--text-sm)' }}>
+                          Si Google bloquea el acceso aquí, abre Tasks Done directamente en tu
+                          navegador.
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <details className="advanced-details">
-                    <summary>
-                      <ChevronDown size={14} aria-hidden="true" /> Configuración avanzada para
-                      administradores
-                    </summary>
-                    <ol
-                      style={{
-                        paddingLeft: 18,
-                        color: 'var(--text-secondary)',
-                        fontSize: 'var(--text-sm)',
-                        lineHeight: 1.7,
-                        marginTop: 10,
-                      }}
-                    >
-                      <li>
-                        Crea un proyecto en Firebase Console con autenticación (Google o correo) y
-                        Cloud Firestore.
-                      </li>
-                      <li>
-                        Publica las reglas incluidas en <code>firestore.rules</code>.
-                      </li>
-                      <li>
-                        Copia <code>.env.example</code> a <code>.env</code> y completa las claves{' '}
-                        <code>VITE_FIREBASE_*</code>.
-                      </li>
-                      <li>
-                        En tu plataforma de publicación, añade esas mismas variables en los ajustes
-                        de entorno.
-                      </li>
-                    </ol>
-                  </details>
-                </div>
-              ) : (
-                <div>
+                  )}
+
                   <button
                     type="button"
                     data-autofocus
                     className="btn btn-secondary"
-                    style={{ width: '100%', marginBottom: 12 }}
-                    disabled={busy}
+                    style={{
+                      width: '100%',
+                      justifyContent: 'center',
+                      gap: 10,
+                      minHeight: 42,
+                    }}
+                    disabled={busy || cloudSyncing}
                     onClick={() => void handleGoogle()}
                   >
-                    Continuar con Google
+                    <GoogleMark />
+                    <span>{busy || cloudSyncing ? 'Conectando...' : 'Continuar con Google'}</span>
                   </button>
 
-                  <div
+                  {(embedded || showBrowserFallback) && (
+                    <a
+                      href={externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-ghost btn-sm"
+                      style={{ width: '100%', justifyContent: 'center', gap: 6 }}
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                      Abrir en el navegador para iniciar sesión
+                    </a>
+                  )}
+
+                  <p
                     style={{
-                      textAlign: 'center',
+                      margin: 0,
                       fontSize: 'var(--text-sm)',
                       color: 'var(--text-tertiary)',
-                      marginBottom: 12,
+                      lineHeight: 1.45,
                     }}
                   >
-                    o usa tu correo electrónico
-                  </div>
-
-                  <form onSubmit={handleEmailSubmit}>
-                    {authMode === 'register' && (
-                      <div className="field">
-                        <label htmlFor="cloud-name">Nombre</label>
-                        <input
-                          id="cloud-name"
-                          className="input"
-                          value={displayName}
-                          onChange={(e) => setDisplayName(e.target.value)}
-                          placeholder="Tu nombre"
-                        />
-                      </div>
-                    )}
-                    <div className="field">
-                      <label htmlFor="cloud-email">Correo electrónico</label>
-                      <input
-                        id="cloud-email"
-                        type="email"
-                        className="input"
-                        required
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="cloud-password">Contraseña</label>
-                      <input
-                        id="cloud-password"
-                        type="password"
-                        className="input"
-                        required
-                        minLength={6}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      style={{ width: '100%' }}
-                      disabled={busy}
-                    >
-                      {authMode === 'login' ? 'Iniciar sesión' : 'Crear cuenta'}
-                    </button>
-                  </form>
-
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ width: '100%', marginTop: 10 }}
-                    onClick={() => setAuthMode((m) => (m === 'login' ? 'register' : 'login'))}
-                  >
-                    {authMode === 'login'
-                      ? '¿No tienes cuenta? Regístrate'
-                      : '¿Ya tienes cuenta? Inicia sesión'}
-                  </button>
+                    También puedes seguir usando la app sin iniciar sesión: los cambios se guardan
+                    en este dispositivo y funcionan sin conexión.
+                  </p>
                 </div>
               )}
             </div>
@@ -323,3 +363,4 @@ export const CloudAuthModal: React.FC = () => {
     </AnimatePresence>
   );
 };
+

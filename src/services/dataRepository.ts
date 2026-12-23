@@ -1,5 +1,4 @@
 import {
-  Firestore,
   collection,
   deleteDoc,
   doc,
@@ -9,6 +8,7 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import type {
   ActivityEvent,
   CompletionRecord,
@@ -21,10 +21,16 @@ import type {
   WorkspaceData,
 } from '../types/models';
 import { createSeedData } from '../data/seedData';
-import { getFirebaseServices } from './firebase';
+import {
+  OperationType,
+  getFirebaseServices,
+  handleFirestoreError,
+  isPermissionError,
+} from './firebase';
 import { sanitizeExternalUrl } from './googleDrive';
 
 const STORAGE_KEY = 'tasks_done_workspace_v1';
+const LOCAL_DIRTY_KEY = 'tasks_done_local_modified_v1';
 
 export type CollectionKey =
   | 'projects'
@@ -35,12 +41,36 @@ export type CollectionKey =
   | 'activity'
   | 'completions';
 
+export function markLocalWorkspaceModified(): void {
+  try {
+    localStorage.setItem(LOCAL_DIRTY_KEY, '1');
+  } catch {
+    // Silenciar si el almacenamiento está restringido
+  }
+}
+
+export function hasLocalWorkspaceModifications(): boolean {
+  try {
+    return localStorage.getItem(LOCAL_DIRTY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function clearLocalWorkspaceModified(): void {
+  try {
+    localStorage.removeItem(LOCAL_DIRTY_KEY);
+  } catch {
+    // Silenciar si el almacenamiento está restringido
+  }
+}
+
 function backfillCompletions(tasks: Task[], existing?: CompletionRecord[]): CompletionRecord[] {
   if (Array.isArray(existing) && existing.length > 0) return existing;
   return tasks
     .filter((t) => t.completed && t.completedAt)
     .map((t, i) => ({
-      id: `cmp_bf_${i}_${t.id}`,
+      id: `cmp_bf_${i}_${t.id}`.slice(0, 120),
       taskId: t.id,
       projectId: t.projectId,
       completedAt: t.completedAt!,
@@ -106,6 +136,7 @@ export function saveLocalWorkspace(data: WorkspaceData): void {
 export function resetLocalWorkspace(): WorkspaceData {
   const seed = createSeedData();
   saveLocalWorkspace(seed);
+  clearLocalWorkspaceModified();
   return seed;
 }
 
@@ -124,7 +155,15 @@ export async function cloudUpsertItem<T extends { id: string }>(
 ): Promise<void> {
   const db = getDbOrNull();
   if (!db) return;
-  await setDoc(doc(db, 'users', uid, col, item.id), stripUndefined(item));
+  const path = `users/${uid}/${col}/${item.id}`;
+  try {
+    await setDoc(doc(db, 'users', uid, col, item.id), stripUndefined(item));
+  } catch (err) {
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+    throw err;
+  }
 }
 
 export async function cloudDeleteItem(
@@ -134,53 +173,76 @@ export async function cloudDeleteItem(
 ): Promise<void> {
   const db = getDbOrNull();
   if (!db) return;
-  await deleteDoc(doc(db, 'users', uid, col, itemId));
+  const path = `users/${uid}/${col}/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, col, itemId));
+  } catch (err) {
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+    throw err;
+  }
 }
 
 export async function cloudSaveSettings(uid: string, settings: UserSettings): Promise<void> {
   const db = getDbOrNull();
   if (!db) return;
-  await setDoc(doc(db, 'users', uid, 'settings', 'profile'), stripUndefined(settings));
+  const path = `users/${uid}/settings/profile`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'settings', 'profile'), stripUndefined(settings));
+  } catch (err) {
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+    throw err;
+  }
 }
 
 export async function fetchCloudSnapshot(uid: string): Promise<WorkspaceData | null> {
   const db = getDbOrNull();
   if (!db) return null;
 
-  const [projSnap, secSnap, taskSnap, lblSnap, fltSnap, actSnap, cmpSnap, setSnap] =
-    await Promise.all([
-      getDocs(collection(db, 'users', uid, 'projects')),
-      getDocs(collection(db, 'users', uid, 'sections')),
-      getDocs(collection(db, 'users', uid, 'tasks')),
-      getDocs(collection(db, 'users', uid, 'labels')),
-      getDocs(collection(db, 'users', uid, 'filters')),
-      getDocs(collection(db, 'users', uid, 'activity')),
-      getDocs(collection(db, 'users', uid, 'completions')),
-      getDoc(doc(db, 'users', uid, 'settings', 'profile')),
-    ]);
+  try {
+    const [projSnap, secSnap, taskSnap, lblSnap, fltSnap, actSnap, cmpSnap, setSnap] =
+      await Promise.all([
+        getDocs(collection(db, 'users', uid, 'projects')),
+        getDocs(collection(db, 'users', uid, 'sections')),
+        getDocs(collection(db, 'users', uid, 'tasks')),
+        getDocs(collection(db, 'users', uid, 'labels')),
+        getDocs(collection(db, 'users', uid, 'filters')),
+        getDocs(collection(db, 'users', uid, 'activity')),
+        getDocs(collection(db, 'users', uid, 'completions')),
+        getDoc(doc(db, 'users', uid, 'settings', 'profile')),
+      ]);
 
-  if (projSnap.empty && taskSnap.empty) {
-    return null;
+    if (projSnap.empty && taskSnap.empty) {
+      return null;
+    }
+
+    const seed = createSeedData();
+    const tasks = taskSnap.docs.map((d) => d.data() as Task).sort((a, b) => a.order - b.order);
+    const completions = cmpSnap.docs.map((d) => d.data() as CompletionRecord);
+
+    return {
+      projects: projSnap.docs.map((d) => d.data() as Project).sort((a, b) => a.order - b.order),
+      sections: secSnap.docs.map((d) => d.data() as Section).sort((a, b) => a.order - b.order),
+      tasks,
+      labels: lblSnap.docs.map((d) => d.data() as Label).sort((a, b) => a.order - b.order),
+      filters: fltSnap.docs.map((d) => d.data() as CustomFilter).sort((a, b) => a.order - b.order),
+      activity: actSnap.docs
+        .map((d) => d.data() as ActivityEvent)
+        .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1)),
+      completions: backfillCompletions(tasks, completions),
+      settings: setSnap.exists()
+        ? { ...seed.settings, ...(setSnap.data() as Partial<UserSettings>) }
+        : seed.settings,
+    };
+  } catch (err) {
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+    }
+    throw err;
   }
-
-  const seed = createSeedData();
-  const tasks = taskSnap.docs.map((d) => d.data() as Task).sort((a, b) => a.order - b.order);
-  const completions = cmpSnap.docs.map((d) => d.data() as CompletionRecord);
-
-  return {
-    projects: projSnap.docs.map((d) => d.data() as Project).sort((a, b) => a.order - b.order),
-    sections: secSnap.docs.map((d) => d.data() as Section).sort((a, b) => a.order - b.order),
-    tasks,
-    labels: lblSnap.docs.map((d) => d.data() as Label).sort((a, b) => a.order - b.order),
-    filters: fltSnap.docs.map((d) => d.data() as CustomFilter).sort((a, b) => a.order - b.order),
-    activity: actSnap.docs
-      .map((d) => d.data() as ActivityEvent)
-      .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1)),
-    completions: backfillCompletions(tasks, completions),
-    settings: setSnap.exists()
-      ? { ...seed.settings, ...(setSnap.data() as Partial<UserSettings>) }
-      : seed.settings,
-  };
 }
 
 function mergeById<T extends { id: string }>(local: T[], cloud: T[]): T[] {
@@ -244,43 +306,50 @@ export async function cloudUploadFullWorkspace(
     { col: 'completions', items: data.completions.slice(-400) },
   ];
 
-  const deleteOps: Array<{ col: CollectionKey; id: string }> = [];
-  if (replaceAll) {
+  try {
+    const deleteOps: Array<{ col: CollectionKey; id: string }> = [];
+    if (replaceAll) {
+      for (const entry of collections) {
+        const keepIds = new Set(entry.items.map((x) => x.id));
+        const snap = await getDocs(collection(db, 'users', uid, entry.col));
+        snap.docs.forEach((d) => {
+          if (!keepIds.has(d.id)) {
+            deleteOps.push({ col: entry.col, id: d.id });
+          }
+        });
+      }
+    }
+
+    for (let i = 0; i < deleteOps.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const op of deleteOps.slice(i, i + 400)) {
+        batch.delete(doc(db, 'users', uid, op.col, op.id));
+      }
+      await batch.commit();
+    }
+
+    const setOps: Array<{ col: CollectionKey; item: { id: string } }> = [];
     for (const entry of collections) {
-      const keepIds = new Set(entry.items.map((x) => x.id));
-      const snap = await getDocs(collection(db, 'users', uid, entry.col));
-      snap.docs.forEach((d) => {
-        if (!keepIds.has(d.id)) {
-          deleteOps.push({ col: entry.col, id: d.id });
-        }
-      });
+      for (const item of entry.items) {
+        setOps.push({ col: entry.col, item });
+      }
     }
-  }
 
-  for (let i = 0; i < deleteOps.length; i += 400) {
-    const batch = writeBatch(db);
-    for (const op of deleteOps.slice(i, i + 400)) {
-      batch.delete(doc(db, 'users', uid, op.col, op.id));
+    for (let i = 0; i < setOps.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const op of setOps.slice(i, i + 400)) {
+        batch.set(doc(db, 'users', uid, op.col, op.item.id), stripUndefined(op.item));
+      }
+      await batch.commit();
     }
-    await batch.commit();
-  }
 
-  const setOps: Array<{ col: CollectionKey; item: { id: string } }> = [];
-  for (const entry of collections) {
-    for (const item of entry.items) {
-      setOps.push({ col: entry.col, item });
+    await cloudSaveSettings(uid, data.settings);
+  } catch (err) {
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
     }
+    throw err;
   }
-
-  for (let i = 0; i < setOps.length; i += 400) {
-    const batch = writeBatch(db);
-    for (const op of setOps.slice(i, i + 400)) {
-      batch.set(doc(db, 'users', uid, op.col, op.item.id), stripUndefined(op.item));
-    }
-    await batch.commit();
-  }
-
-  await cloudSaveSettings(uid, data.settings);
 }
 
 export interface CloudListeners {
@@ -293,6 +362,17 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
   if (!db) return () => {};
 
   const unsubs: (() => void)[] = [];
+  const reportError = (op: OperationType, path: string, err: Error) => {
+    if (isPermissionError(err)) {
+      try {
+        handleFirestoreError(err, op, path);
+      } catch (wrapped) {
+        handlers.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        return;
+      }
+    }
+    handlers.onError(err);
+  };
 
   unsubs.push(
     onSnapshot(
@@ -301,7 +381,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
         const projects = snap.docs.map((d) => d.data() as Project).sort((a, b) => a.order - b.order);
         handlers.onUpdate({ projects });
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.LIST, `users/${uid}/projects`, err)
     )
   );
 
@@ -312,7 +392,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
         const sections = snap.docs.map((d) => d.data() as Section).sort((a, b) => a.order - b.order);
         handlers.onUpdate({ sections });
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.LIST, `users/${uid}/sections`, err)
     )
   );
 
@@ -323,7 +403,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
         const tasks = snap.docs.map((d) => d.data() as Task).sort((a, b) => a.order - b.order);
         handlers.onUpdate({ tasks });
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.LIST, `users/${uid}/tasks`, err)
     )
   );
 
@@ -334,7 +414,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
         const labels = snap.docs.map((d) => d.data() as Label).sort((a, b) => a.order - b.order);
         handlers.onUpdate({ labels });
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.LIST, `users/${uid}/labels`, err)
     )
   );
 
@@ -345,7 +425,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
         const filters = snap.docs.map((d) => d.data() as CustomFilter).sort((a, b) => a.order - b.order);
         handlers.onUpdate({ filters });
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.LIST, `users/${uid}/filters`, err)
     )
   );
 
@@ -358,7 +438,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
           .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
         handlers.onUpdate({ activity });
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.LIST, `users/${uid}/activity`, err)
     )
   );
 
@@ -369,7 +449,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
         const completions = snap.docs.map((d) => d.data() as CompletionRecord);
         handlers.onUpdate({ completions });
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.LIST, `users/${uid}/completions`, err)
     )
   );
 
@@ -381,7 +461,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
           handlers.onUpdate({ settings: snap.data() as UserSettings });
         }
       },
-      (err) => handlers.onError(err)
+      (err) => reportError(OperationType.GET, `users/${uid}/settings/profile`, err)
     )
   );
 

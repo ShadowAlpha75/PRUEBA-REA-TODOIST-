@@ -1,39 +1,66 @@
-import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
+import type { FirebaseApp } from 'firebase/app';
 import {
-  Auth,
   GoogleAuthProvider,
-  User,
-  createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  updateProfile,
 } from 'firebase/auth';
+import type { Auth, User } from 'firebase/auth';
 import {
-  Firestore,
+  getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
-  getFirestore,
 } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: { providerId?: string | null; email?: string | null }[];
+  };
+}
 
 export interface FirebaseConfigState {
   configured: boolean;
   app: FirebaseApp | null;
   auth: Auth | null;
   db: Firestore | null;
+  databaseId?: string;
 }
 
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId,
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || firebaseAppletConfig.storageBucket,
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseAppletConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || firebaseAppletConfig.appId,
 };
+
+const firestoreDatabaseId =
+  firebaseAppletConfig.firestoreDatabaseId || undefined;
 
 export function isFirebaseConfigured(): boolean {
   return Boolean(
@@ -58,15 +85,76 @@ export function getFirebaseServices(): FirebaseConfigState {
   const auth = getAuth(app);
   let db: Firestore;
   try {
-    db = initializeFirestore(app, {
-      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-    });
+    db = initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      },
+      firestoreDatabaseId
+    );
   } catch {
-    db = getFirestore(app);
+    db = getFirestore(app, firestoreDatabaseId);
   }
 
-  cachedState = { configured: true, app, auth, db };
+  cachedState = { configured: true, app, auth, db, databaseId: firestoreDatabaseId };
   return cachedState;
+}
+
+export function isPermissionError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    msg.includes('Missing or insufficient permissions') ||
+    msg.includes('permission-denied')
+  );
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const u = getFirebaseServices().auth?.currentUser;
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: u?.uid,
+      email: u?.email,
+      emailVerified: u?.emailVerified,
+      isAnonymous: u?.isAnonymous,
+      tenantId: u?.tenantId,
+      providerInfo:
+        u?.providerData?.map((p) => ({ providerId: p.providerId, email: p.email })) || [],
+    },
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export function isEmbeddedFrame(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function isPopupFallbackError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/unauthorized-domain' ||
+    msg.includes('popup-blocked') ||
+    msg.includes('unauthorized-domain')
+  );
 }
 
 export function subscribeToAuth(cb: (user: User | null) => void): () => void {
@@ -78,32 +166,23 @@ export function subscribeToAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
-export async function loginWithGoogle(): Promise<User> {
-  const { auth } = getFirebaseServices();
-  if (!auth) throw new Error('Firebase no está configurado. Añade las variables VITE_FIREBASE_* en .env o Vercel.');
-  const provider = new GoogleAuthProvider();
-  const result = await signInWithPopup(auth, provider);
-  return result.user;
-}
-
-export async function loginWithEmail(email: string, password: string): Promise<User> {
-  const { auth } = getFirebaseServices();
-  if (!auth) throw new Error('Firebase no está configurado.');
-  const result = await signInWithEmailAndPassword(auth, email, password);
-  return result.user;
-}
-
-export async function registerWithEmail(
-  email: string,
-  password: string,
-  displayName: string
-): Promise<User> {
-  const { auth } = getFirebaseServices();
-  if (!auth) throw new Error('Firebase no está configurado.');
-  const result = await createUserWithEmailAndPassword(auth, email, password);
-  if (displayName.trim()) {
-    await updateProfile(result.user, { displayName: displayName.trim() });
+export async function loginWithGoogle(): Promise<User | null> {
+  if (typeof window !== 'undefined') {
+    const standaloneUrl = new URL(window.location.href);
+    if (standaloneUrl.hostname === '127.0.0.1') {
+      standaloneUrl.hostname = 'localhost';
+      window.location.replace(standaloneUrl.toString());
+      return null;
+    }
   }
+
+  const { auth } = getFirebaseServices();
+  if (!auth) {
+    throw new Error('El inicio de sesión con Google no está disponible en este momento.');
+  }
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const result = await signInWithPopup(auth, provider);
   return result.user;
 }
 

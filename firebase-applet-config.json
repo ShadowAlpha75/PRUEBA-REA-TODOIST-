@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyBdQOVvlieWJgm-KcOlkgGOQYgCguwLNp0",
+  "appId": "1:311569206161:web:879839c4084e6f00486830",
+  "authDomain": "earnest-stack-9f4nj.firebaseapp.com",
+  "messagingSenderId": "311569206161",
+  "projectId": "earnest-stack-9f4nj",
+  "projectNumber": "311569206161",
+  "storageBucket": "earnest-stack-9f4nj.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "tasks-done-db"
+}

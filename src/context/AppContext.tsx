@@ -50,12 +50,15 @@ import {
 import type { BeforeInstallPromptEvent } from '../lib/pwa';
 import { isFirebaseConfigured, logoutFirebase, subscribeToAuth } from '../services/firebase';
 import {
+  clearLocalWorkspaceModified,
   cloudDeleteItem,
   cloudSaveSettings,
   cloudUploadFullWorkspace,
   cloudUpsertItem,
   fetchCloudSnapshot,
+  hasLocalWorkspaceModifications,
   loadLocalWorkspace,
+  markLocalWorkspaceModified,
   mergeWorkspaces,
   resetLocalWorkspace,
   saveLocalWorkspace,
@@ -443,6 +446,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const uid = userRef.current?.uid;
     if (uid) {
       void cloudUpsertItem(uid, col, item).catch((err: Error) => setCloudError(err.message));
+    } else {
+      markLocalWorkspaceModified();
     }
   }, []);
 
@@ -450,13 +455,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const uid = userRef.current?.uid;
     if (uid) {
       void cloudDeleteItem(uid, col, id).catch((err: Error) => setCloudError(err.message));
+    } else {
+      markLocalWorkspaceModified();
     }
   }, []);
 
-  const syncSettings = useCallback((settings: UserSettings) => {
+  const syncSettings = useCallback((settings: UserSettings, markDirty = true) => {
     const uid = userRef.current?.uid;
     if (uid) {
       void cloudSaveSettings(uid, settings).catch((err: Error) => setCloudError(err.message));
+    } else if (markDirty) {
+      markLocalWorkspaceModified();
     }
   }, []);
 
@@ -467,7 +476,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const res = applyDailyOverduePenaltyIfNeeded(dataRef.current);
     if (res.updated) {
       setData((prev) => ({ ...prev, settings: res.settings }));
-      syncSettings(res.settings);
+      syncSettings(res.settings, false);
       if (res.penaltyApplied > 0) {
         pushToast(`Karma ajustado (-${res.penaltyApplied}) por tareas con 5 o más días de retraso`);
       }
@@ -491,11 +500,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  // Escuchar autenticación Firebase y resolver fusión sin sobrescribir silenciosamente
+  // Escuchar sesión de Google y sincronizar sin sobrescribir cambios locales
   useEffect(() => {
     if (!firebaseConfigured) return undefined;
 
+    let disposed = false;
+    let authRunId = 0;
+
     const unsubAuth = subscribeToAuth((user) => {
+      const runId = ++authRunId;
       setCloudUser(user);
       setCloudError(null);
       if (unsubCloudRef.current) {
@@ -512,26 +525,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void (async () => {
         try {
           const snapshot = await fetchCloudSnapshot(user.uid);
+          if (disposed || runId !== authRunId) return;
           if (!snapshot) {
-            // La nube está vacía: no subir tareas demo en silencio; ofrecer al usuario subirlas
+            await cloudUploadFullWorkspace(user.uid, dataRef.current, false);
+            if (disposed || runId !== authRunId) return;
+            clearLocalWorkspaceModified();
             setPendingCloudMerge(null);
             startCloudSubscription(user.uid);
             setCloudSyncing(false);
+            pushToast('Cuenta de Google conectada. Tus datos están sincronizados.');
             return;
           }
-          const local = dataRef.current;
-          const localHasMeaningfulData = local.tasks.length > 0 || local.projects.length > 1;
-          if (localHasMeaningfulData) {
+          if (!hasLocalWorkspaceModifications()) {
+            setData(snapshot);
+            saveLocalWorkspace(snapshot);
+            setPendingCloudMerge(null);
+            startCloudSubscription(user.uid);
+            setCloudSyncing(false);
+            pushToast('Datos sincronizados desde tu cuenta de Google.');
+          } else {
             setPendingCloudMerge({ uid: user.uid, cloudData: snapshot });
             setCloudModalOpen(true);
             setCloudSyncing(false);
-          } else {
-            setData(snapshot);
-            saveLocalWorkspace(snapshot);
-            startCloudSubscription(user.uid);
-            setCloudSyncing(false);
           }
         } catch (err) {
+          if (disposed || runId !== authRunId) return;
           setCloudError(err instanceof Error ? err.message : 'Error al conectar con la nube.');
           setCloudSyncing(false);
         }
@@ -539,13 +557,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     return () => {
+      disposed = true;
       unsubAuth();
       if (unsubCloudRef.current) {
         unsubCloudRef.current();
         unsubCloudRef.current = null;
       }
     };
-  }, [firebaseConfigured, startCloudSubscription]);
+  }, [firebaseConfigured, pushToast, startCloudSubscription]);
 
   const resolveCloudMerge = useCallback(
     async (choice: 'merge' | 'cloud' | 'local') => {
@@ -557,7 +576,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (choice === 'cloud') {
           setData(pending.cloudData);
           saveLocalWorkspace(pending.cloudData);
-          pushToast('Datos cargados desde tu cuenta en la nube');
+          pushToast('Datos cargados desde tu cuenta de Google');
         } else if (choice === 'merge') {
           const merged = mergeWorkspaces(dataRef.current, pending.cloudData);
           setData(merged);
@@ -566,8 +585,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           pushToast('Datos locales y de la nube combinados correctamente');
         } else {
           await cloudUploadFullWorkspace(pending.uid, dataRef.current, true);
-          pushToast('Tus datos locales se han subido a la nube');
+          pushToast('Tus datos locales se han subido a tu cuenta de Google');
         }
+        clearLocalWorkspaceModified();
         setPendingCloudMerge(null);
         startCloudSubscription(pending.uid);
       } catch (err) {
@@ -1825,8 +1845,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (nextData: WorkspaceData, syncCloud = true) => {
       setData(nextData);
       saveLocalWorkspace(nextData);
-      if (syncCloud && userRef.current?.uid) {
-        await cloudUploadFullWorkspace(userRef.current.uid, nextData, true);
+      if (userRef.current?.uid) {
+        if (syncCloud) {
+          await cloudUploadFullWorkspace(userRef.current.uid, nextData, true);
+          clearLocalWorkspaceModified();
+        }
+      } else {
+        markLocalWorkspaceModified();
       }
     },
     []
@@ -1861,7 +1886,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCloudSyncing(true);
     try {
       await cloudUploadFullWorkspace(uid, dataRef.current, true);
-      pushToast('Datos locales sincronizados en la nube correctamente');
+      clearLocalWorkspaceModified();
+      pushToast('Datos sincronizados con tu cuenta de Google');
     } catch (err) {
       setCloudError(err instanceof Error ? err.message : 'Error al subir datos a la nube.');
     } finally {
@@ -1873,7 +1899,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await logoutFirebase();
     setCloudUser(null);
     setPendingCloudMerge(null);
-    pushToast('Sesión cerrada. Trabajando en modo local.');
+    pushToast('Sesión cerrada. Guardando en este dispositivo.');
   }, [pushToast]);
 
   const value = useMemo<AppContextValue>(

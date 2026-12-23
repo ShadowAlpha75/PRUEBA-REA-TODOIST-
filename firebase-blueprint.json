@@ -1,0 +1,165 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "User-owned task project or subproject with view preferences",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "color": { "type": "string", "maxLength": 32 },
+        "icon": { "type": "string", "maxLength": 40 },
+        "parentId": { "type": ["string", "null"], "maxLength": 120 },
+        "isFavorite": { "type": "boolean" },
+        "isInbox": { "type": "boolean" },
+        "viewLayout": { "type": "string", "enum": ["list", "board", "calendar"] },
+        "sortBy": { "type": "string", "enum": ["manual", "name", "date", "deadline", "priority", "createdAt"] },
+        "groupBy": { "type": "string", "enum": ["default", "date", "priority", "project", "label"] },
+        "showCompleted": { "type": "boolean" },
+        "order": { "type": "number" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "color", "icon", "isFavorite", "isInbox", "viewLayout", "sortBy", "groupBy", "showCompleted", "order", "archived", "createdAt"]
+    },
+    "Section": {
+      "title": "Section",
+      "description": "Section grouping tasks inside a project",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "projectId": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "order": { "type": "number" },
+        "collapsed": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "projectId", "name", "order", "collapsed", "createdAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "User task or subtask with scheduling, recurrence, labels, reminders, attachments, and comments",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 500 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "projectId": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": ["string", "null"], "maxLength": 120 },
+        "parentId": { "type": ["string", "null"], "maxLength": 120 },
+        "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "dueDate": { "type": ["string", "null"], "maxLength": 32 },
+        "dueTime": { "type": ["string", "null"], "maxLength": 16 },
+        "durationMinutes": { "type": ["number", "null"] },
+        "recurrence": { "type": ["object", "null"] },
+        "deadline": { "type": ["string", "null"], "maxLength": 32 },
+        "labelIds": { "type": "array", "maxItems": 50 },
+        "reminders": { "type": "array", "maxItems": 25 },
+        "attachments": { "type": "array", "maxItems": 50 },
+        "comments": { "type": "array", "maxItems": 200 },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "description", "projectId", "priority", "labelIds", "reminders", "attachments", "comments", "completed", "order", "createdAt", "updatedAt"]
+    },
+    "Label": {
+      "title": "Label",
+      "description": "Reusable task tag",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 32 },
+        "isFavorite": { "type": "boolean" },
+        "order": { "type": "number" }
+      },
+      "required": ["id", "name", "color", "isFavorite", "order"]
+    },
+    "CustomFilter": {
+      "title": "CustomFilter",
+      "description": "Saved query filter expression",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "query": { "type": "string", "maxLength": 500 },
+        "description": { "type": "string", "maxLength": 500 },
+        "color": { "type": "string", "maxLength": 32 },
+        "isFavorite": { "type": "boolean" },
+        "order": { "type": "number" }
+      },
+      "required": ["id", "name", "query", "description", "color", "isFavorite", "order"]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Immutable-by-owner audit trail event for task actions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["task_added", "task_edited", "task_completed", "task_uncompleted", "task_deleted", "comment_added", "comment_deleted"] },
+        "taskId": { "type": "string", "maxLength": 120 },
+        "taskTitle": { "type": "string", "maxLength": 500 },
+        "projectId": { "type": "string", "maxLength": 120 },
+        "projectName": { "type": "string", "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "timestamp": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "type", "taskId", "taskTitle", "projectId", "projectName", "timestamp"]
+    },
+    "CompletionRecord": {
+      "title": "CompletionRecord",
+      "description": "Completion entry for normal and recurring tasks used in productivity stats and Karma",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "taskId": { "type": "string", "maxLength": 120 },
+        "projectId": { "type": "string", "maxLength": 120 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "karmaDelta": { "type": "number" },
+        "isRecurring": { "type": "boolean" }
+      },
+      "required": ["id", "taskId", "projectId", "completedAt", "karmaDelta", "isRecurring"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user workspace preferences, Karma state, goals, theme, and Drive config",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "maxLength": 120 },
+        "dailyGoal": { "type": "number" },
+        "weeklyGoal": { "type": "number" },
+        "karmaEnabled": { "type": "boolean" },
+        "karmaPoints": { "type": "number" },
+        "karmaHistory": { "type": "array", "maxItems": 35 },
+        "daysOff": { "type": "array", "maxItems": 7 },
+        "vacationMode": { "type": "boolean" },
+        "celebrationsEnabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "hapticsEnabled": { "type": "boolean" },
+        "lastOverduePenaltyDate": { "type": "string", "maxLength": 32 },
+        "currentDailyStreak": { "type": "number" },
+        "longestDailyStreak": { "type": "number" },
+        "currentWeeklyStreak": { "type": "number" },
+        "longestWeeklyStreak": { "type": "number" },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "googleDrive": { "type": "object" },
+        "viewPrefs": { "type": "object" },
+        "joinedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["displayName", "dailyGoal", "weeklyGoal", "karmaEnabled", "karmaPoints", "karmaHistory", "daysOff", "vacationMode", "celebrationsEnabled", "soundEnabled", "hapticsEnabled", "currentDailyStreak", "longestDailyStreak", "currentWeeklyStreak", "longestWeeklyStreak", "theme", "googleDrive", "viewPrefs", "joinedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": { "schema": "Project", "description": "User projects" },
+    "/users/{userId}/sections/{sectionId}": { "schema": "Section", "description": "Project sections" },
+    "/users/{userId}/tasks/{taskId}": { "schema": "Task", "description": "User tasks and subtasks" },
+    "/users/{userId}/labels/{labelId}": { "schema": "Label", "description": "User labels" },
+    "/users/{userId}/filters/{filterId}": { "schema": "CustomFilter", "description": "Saved filters" },
+    "/users/{userId}/activity/{eventId}": { "schema": "ActivityEvent", "description": "Activity history" },
+    "/users/{userId}/completions/{completionId}": { "schema": "CompletionRecord", "description": "Task completion records" },
+    "/users/{userId}/settings/profile": { "schema": "UserSettings", "description": "User workspace settings" }
+  }
+}

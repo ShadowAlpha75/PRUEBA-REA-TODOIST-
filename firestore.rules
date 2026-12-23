@@ -1,83 +1,293 @@
 rules_version = '2';
+
+// Assumed Data Model:
+// All workspace entities live strictly under /users/{userId}/ and are private to that authenticated owner.
+// - /users/{userId}/projects/{projectId}: id, name, color, icon, parentId?, isFavorite, isInbox, viewLayout, sortBy, groupBy, showCompleted, order, archived, createdAt
+// - /users/{userId}/sections/{sectionId}: id, projectId, name, order, collapsed, createdAt
+// - /users/{userId}/tasks/{taskId}: id, title, description, projectId, sectionId?, parentId?, priority (1..4), dueDate?, dueTime?, durationMinutes?, recurrence?, deadline?, labelIds, reminders, attachments, comments, completed, completedAt?, order, createdAt, updatedAt
+// - /users/{userId}/labels/{labelId}: id, name, color, isFavorite, order
+// - /users/{userId}/filters/{filterId}: id, name, query, description, color, isFavorite, order
+// - /users/{userId}/activity/{eventId}: id, type, taskId, taskTitle, projectId, projectName, details?, timestamp
+// - /users/{userId}/completions/{completionId}: id, taskId, projectId, completedAt, karmaDelta, isRecurring
+// - /users/{userId}/settings/profile: displayName, dailyGoal, weeklyGoal, karmaEnabled, karmaPoints, karmaHistory, daysOff, vacationMode, celebrationsEnabled, soundEnabled, hapticsEnabled, lastOverduePenaltyDate?, currentDailyStreak, longestDailyStreak, currentWeeklyStreak, longestWeeklyStreak, theme, googleDrive, viewPrefs, joinedAt
+//
+// Access Matrix:
+// - Every collection under /users/{userId}/: get, list, create, update, delete -> owner only (request.auth != null && request.auth.uid == userId).
+// - All other paths: denied by default.
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner(userId) {
-      return request.auth != null && request.auth.uid == userId;
+    function isAuthenticated() {
+      return request.auth != null;
     }
 
-    function hasValidId(docId) {
-      return request.resource.data.id is string && request.resource.data.id == docId;
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasValidId(data, docId) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 120 && data.id == docId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isStrLen(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalStrLen(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumRange(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'color', 'icon', 'isFavorite', 'isInbox',
+        'viewLayout', 'sortBy', 'groupBy', 'showCompleted', 'order', 'archived', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'id', 'name', 'color', 'icon', 'parentId', 'isFavorite', 'isInbox',
+          'viewLayout', 'sortBy', 'groupBy', 'showCompleted', 'order', 'archived', 'createdAt'
+        ])
+        && isStrLen(data.name, 1, 120)
+        && isStrLen(data.color, 1, 32)
+        && isStrLen(data.icon, 1, 40)
+        && isOptionalStrLen(data, 'parentId', 120)
+        && data.isFavorite is bool
+        && data.isInbox is bool
+        && data.viewLayout in ['list', 'board', 'calendar']
+        && data.sortBy in ['manual', 'name', 'date', 'deadline', 'priority', 'createdAt']
+        && data.groupBy in ['default', 'date', 'priority', 'project', 'label']
+        && data.showCompleted is bool
+        && data.order is number
+        && data.order >= -10000 && data.order <= 1000000
+        && data.archived is bool
+        && isStrLen(data.createdAt, 1, 64);
+    }
+
+    function isValidSection(data) {
+      return data.keys().hasAll(['id', 'projectId', 'name', 'order', 'collapsed', 'createdAt'])
+        && data.keys().hasOnly(['id', 'projectId', 'name', 'order', 'collapsed', 'createdAt'])
+        && isStrLen(data.projectId, 1, 120)
+        && isStrLen(data.name, 1, 120)
+        && data.order is number
+        && data.order >= -10000 && data.order <= 1000000
+        && data.collapsed is bool
+        && isStrLen(data.createdAt, 1, 64);
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+        'id', 'title', 'description', 'projectId', 'priority',
+        'labelIds', 'reminders', 'attachments', 'comments',
+        'completed', 'order', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'projectId', 'sectionId', 'parentId',
+          'priority', 'dueDate', 'dueTime', 'durationMinutes', 'recurrence', 'deadline',
+          'labelIds', 'reminders', 'attachments', 'comments',
+          'completed', 'completedAt', 'order', 'createdAt', 'updatedAt'
+        ])
+        && isStrLen(data.title, 1, 500)
+        && isStrLen(data.description, 0, 5000)
+        && isStrLen(data.projectId, 1, 120)
+        && isOptionalStrLen(data, 'sectionId', 120)
+        && isOptionalStrLen(data, 'parentId', 120)
+        && data.priority is int
+        && data.priority >= 1 && data.priority <= 4
+        && isOptionalStrLen(data, 'dueDate', 32)
+        && isOptionalStrLen(data, 'dueTime', 16)
+        && isOptionalNumRange(data, 'durationMinutes', 1, 1440)
+        && (!('recurrence' in data) || data.recurrence == null || (data.recurrence is map && data.recurrence.keys().size() <= 8))
+        && isOptionalStrLen(data, 'deadline', 32)
+        && data.labelIds is list && data.labelIds.size() <= 50
+        && data.reminders is list && data.reminders.size() <= 25
+        && data.attachments is list && data.attachments.size() <= 50
+        && data.comments is list && data.comments.size() <= 200
+        && data.completed is bool
+        && isOptionalStrLen(data, 'completedAt', 64)
+        && data.order is number
+        && data.order >= -10000 && data.order <= 1000000
+        && isStrLen(data.createdAt, 1, 64)
+        && isStrLen(data.updatedAt, 1, 64);
+    }
+
+    function isValidLabel(data) {
+      return data.keys().hasAll(['id', 'name', 'color', 'isFavorite', 'order'])
+        && data.keys().hasOnly(['id', 'name', 'color', 'isFavorite', 'order'])
+        && isStrLen(data.name, 1, 80)
+        && isStrLen(data.color, 1, 32)
+        && data.isFavorite is bool
+        && data.order is number
+        && data.order >= -10000 && data.order <= 1000000;
+    }
+
+    function isValidFilter(data) {
+      return data.keys().hasAll(['id', 'name', 'query', 'description', 'color', 'isFavorite', 'order'])
+        && data.keys().hasOnly(['id', 'name', 'query', 'description', 'color', 'isFavorite', 'order'])
+        && isStrLen(data.name, 1, 120)
+        && isStrLen(data.query, 1, 500)
+        && isStrLen(data.description, 0, 500)
+        && isStrLen(data.color, 1, 32)
+        && data.isFavorite is bool
+        && data.order is number
+        && data.order >= -10000 && data.order <= 1000000;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['id', 'type', 'taskId', 'taskTitle', 'projectId', 'projectName', 'timestamp'])
+        && data.keys().hasOnly(['id', 'type', 'taskId', 'taskTitle', 'projectId', 'projectName', 'details', 'timestamp'])
+        && data.type in [
+          'task_added', 'task_edited', 'task_completed',
+          'task_uncompleted', 'task_deleted', 'comment_added', 'comment_deleted'
+        ]
+        && isStrLen(data.taskId, 1, 120)
+        && isStrLen(data.taskTitle, 0, 500)
+        && isStrLen(data.projectId, 1, 120)
+        && isStrLen(data.projectName, 0, 120)
+        && isOptionalStrLen(data, 'details', 1000)
+        && isStrLen(data.timestamp, 1, 64);
+    }
+
+    function isValidCompletion(data) {
+      return data.keys().hasAll(['id', 'taskId', 'projectId', 'completedAt', 'karmaDelta', 'isRecurring'])
+        && data.keys().hasOnly(['id', 'taskId', 'projectId', 'completedAt', 'karmaDelta', 'isRecurring'])
+        && isStrLen(data.taskId, 1, 120)
+        && isStrLen(data.projectId, 1, 120)
+        && isStrLen(data.completedAt, 1, 64)
+        && data.karmaDelta is number
+        && data.karmaDelta >= -100 && data.karmaDelta <= 100
+        && data.isRecurring is bool;
+    }
+
+    function isValidUserSettings(data) {
+      return data.keys().hasAll([
+        'displayName', 'dailyGoal', 'weeklyGoal', 'karmaEnabled', 'karmaPoints',
+        'karmaHistory', 'daysOff', 'vacationMode', 'celebrationsEnabled',
+        'soundEnabled', 'hapticsEnabled', 'currentDailyStreak', 'longestDailyStreak',
+        'currentWeeklyStreak', 'longestWeeklyStreak', 'theme', 'googleDrive', 'viewPrefs', 'joinedAt'
+      ])
+        && data.keys().hasOnly([
+          'displayName', 'dailyGoal', 'weeklyGoal', 'karmaEnabled', 'karmaPoints',
+          'karmaHistory', 'daysOff', 'vacationMode', 'celebrationsEnabled',
+          'soundEnabled', 'hapticsEnabled', 'lastOverduePenaltyDate', 'currentDailyStreak',
+          'longestDailyStreak', 'currentWeeklyStreak', 'longestWeeklyStreak',
+          'theme', 'googleDrive', 'viewPrefs', 'joinedAt'
+        ])
+        && isStrLen(data.displayName, 0, 120)
+        && data.dailyGoal is number && data.dailyGoal >= 0 && data.dailyGoal <= 500
+        && data.weeklyGoal is number && data.weeklyGoal >= 0 && data.weeklyGoal <= 5000
+        && data.karmaEnabled is bool
+        && data.karmaPoints is number && data.karmaPoints >= 0 && data.karmaPoints <= 10000000
+        && data.karmaHistory is list && data.karmaHistory.size() <= 35
+        && data.daysOff is list && data.daysOff.size() <= 7
+        && data.vacationMode is bool
+        && data.celebrationsEnabled is bool
+        && data.soundEnabled is bool
+        && data.hapticsEnabled is bool
+        && isOptionalStrLen(data, 'lastOverduePenaltyDate', 32)
+        && data.currentDailyStreak is number && data.currentDailyStreak >= 0 && data.currentDailyStreak <= 100000
+        && data.longestDailyStreak is number && data.longestDailyStreak >= 0 && data.longestDailyStreak <= 100000
+        && data.currentWeeklyStreak is number && data.currentWeeklyStreak >= 0 && data.currentWeeklyStreak <= 20000
+        && data.longestWeeklyStreak is number && data.longestWeeklyStreak >= 0 && data.longestWeeklyStreak <= 20000
+        && data.theme in ['light', 'dark', 'system']
+        && data.googleDrive is map && data.googleDrive.keys().size() <= 10
+        && data.viewPrefs is map && data.viewPrefs.keys().size() <= 100
+        && isStrLen(data.joinedAt, 1, 64);
     }
 
     match /users/{userId} {
       match /projects/{projectId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && hasValidId(projectId)
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0
-          && request.resource.data.name.size() <= 120;
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidId(request.resource.data, projectId)
+          && isValidProject(request.resource.data);
+        allow update: if isOwner(userId)
+          && hasValidId(request.resource.data, projectId)
+          && areImmutableFieldsUnchanged(['id', 'createdAt'])
+          && isValidProject(request.resource.data);
       }
 
       match /sections/{sectionId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && hasValidId(sectionId)
-          && request.resource.data.projectId is string
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0
-          && request.resource.data.name.size() <= 120;
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidId(request.resource.data, sectionId)
+          && isValidSection(request.resource.data);
+        allow update: if isOwner(userId)
+          && hasValidId(request.resource.data, sectionId)
+          && areImmutableFieldsUnchanged(['id', 'createdAt'])
+          && isValidSection(request.resource.data);
       }
 
       match /tasks/{taskId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && hasValidId(taskId)
-          && request.resource.data.title is string
-          && request.resource.data.title.size() > 0
-          && request.resource.data.title.size() <= 500
-          && request.resource.data.priority is int
-          && request.resource.data.priority >= 1
-          && request.resource.data.priority <= 4;
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidId(request.resource.data, taskId)
+          && isValidTask(request.resource.data);
+        allow update: if isOwner(userId)
+          && hasValidId(request.resource.data, taskId)
+          && areImmutableFieldsUnchanged(['id', 'createdAt'])
+          && isValidTask(request.resource.data);
       }
 
       match /labels/{labelId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && hasValidId(labelId)
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0
-          && request.resource.data.name.size() <= 80;
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidId(request.resource.data, labelId)
+          && isValidLabel(request.resource.data);
+        allow update: if isOwner(userId)
+          && hasValidId(request.resource.data, labelId)
+          && areImmutableFieldsUnchanged(['id'])
+          && isValidLabel(request.resource.data);
       }
 
       match /filters/{filterId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && hasValidId(filterId)
-          && request.resource.data.name is string
-          && request.resource.data.query is string
-          && request.resource.data.query.size() <= 400;
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidId(request.resource.data, filterId)
+          && isValidFilter(request.resource.data);
+        allow update: if isOwner(userId)
+          && hasValidId(request.resource.data, filterId)
+          && areImmutableFieldsUnchanged(['id'])
+          && isValidFilter(request.resource.data);
       }
 
       match /activity/{eventId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && hasValidId(eventId)
-          && request.resource.data.type is string
-          && request.resource.data.timestamp is string;
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidId(request.resource.data, eventId)
+          && isValidActivity(request.resource.data);
+        allow update: if isOwner(userId)
+          && hasValidId(request.resource.data, eventId)
+          && areImmutableFieldsUnchanged(['id'])
+          && isValidActivity(request.resource.data);
       }
 
       match /completions/{completionId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && hasValidId(completionId)
-          && request.resource.data.taskId is string
-          && request.resource.data.completedAt is string;
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidId(request.resource.data, completionId)
+          && isValidCompletion(request.resource.data);
+        allow update: if isOwner(userId)
+          && hasValidId(request.resource.data, completionId)
+          && areImmutableFieldsUnchanged(['id'])
+          && isValidCompletion(request.resource.data);
       }
 
       match /settings/profile {
-        allow read, write: if isOwner(userId);
+        allow get, list, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidUserSettings(request.resource.data);
       }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

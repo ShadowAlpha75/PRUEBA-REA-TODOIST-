@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Archive,
@@ -62,7 +62,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSettingsModalOpen,
     setInstallModalOpen,
     cloudUser,
-    firebaseConfigured,
     updateSettings,
     updateProject,
     archiveProject,
@@ -77,9 +76,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     () => new Set(['proj_work'])
   );
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useClickOutside(menuRef, () => setMenuProjectId(null), Boolean(menuProjectId));
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [cloudUser?.photoURL]);
 
   const todayStr = getTodayStr();
 
@@ -359,7 +363,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 strokeDashoffset={ringOffset}
               />
             </svg>
-            <span className="avatar-circle">{initials}</span>
+            <span className="avatar-circle" style={{ overflow: 'hidden' }}>
+              {cloudUser?.photoURL && !avatarFailed ? (
+                <img
+                  src={cloudUser.photoURL}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              ) : (
+                initials
+              )}
+            </span>
           </span>
           <span className="profile-meta">
             <span className="profile-name">
@@ -372,10 +388,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {isOffline
                 ? 'Sin conexión (local)'
                 : cloudUser
-                  ? 'Nube sincronizada'
-                  : firebaseConfigured
-                    ? 'Local · Conectar cuenta'
-                    : 'Guardado local'}
+                  ? 'Sincronizado'
+                  : 'Iniciar sesión con Google'}
             </span>
           </span>
         </button>
