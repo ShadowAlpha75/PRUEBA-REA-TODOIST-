@@ -141,20 +141,67 @@ export function isEmbeddedFrame(): boolean {
   }
 }
 
+export function getAuthErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : '';
+  }
+  return '';
+}
+
 export function isPopupFallbackError(error: unknown): boolean {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code)
-      : '';
+  const code = getAuthErrorCode(error);
   const msg = error instanceof Error ? error.message : String(error);
   return (
     code === 'auth/popup-blocked' ||
     code === 'auth/popup-closed-by-user' ||
     code === 'auth/cancelled-popup-request' ||
     code === 'auth/unauthorized-domain' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
     msg.includes('popup-blocked') ||
     msg.includes('unauthorized-domain')
   );
+}
+
+export function isAndroidDevice(): boolean {
+  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+}
+
+export function isInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (
+    /(FBAN|FBAV|FB_IAB|Instagram|Messenger|WhatsApp|Line\/|TikTok|BytedanceWebview|musical_ly|LinkedInApp|Twitter|Snapchat|MicroMessenger|GSA\/|;\s*wv\))/i.test(
+      ua
+    )
+  ) {
+    return true;
+  }
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isStandalone = Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+  if (
+    isIos &&
+    !isStandalone &&
+    /AppleWebKit/i.test(ua) &&
+    !/Safari\//i.test(ua) &&
+    !/(CriOS|FxiOS|EdgiOS|OPiOS)/i.test(ua)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getAndroidChromeIntentUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    const hostAndPath = `${u.host}${u.pathname}${u.search}${u.hash}`;
+    const scheme = u.protocol.replace(':', '');
+    return `intent://${hostAndPath}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(
+      rawUrl
+    )};end`;
+  } catch {
+    return rawUrl;
+  }
 }
 
 export function subscribeToAuth(cb: (user: User | null) => void): () => void {

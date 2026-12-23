@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CheckCircle2, Cloud, ExternalLink, LogOut, RefreshCw, X } from 'lucide-react';
+import { Check, CheckCircle2, Cloud, Copy, ExternalLink, LogOut, RefreshCw, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { SPRING_UI } from '../lib/physics';
 import {
+  getAndroidChromeIntentUrl,
+  getAuthErrorCode,
+  isAndroidDevice,
   isEmbeddedFrame,
+  isInAppBrowser,
   isPopupFallbackError,
   loginWithGoogle,
 } from '../services/firebase';
@@ -51,16 +55,24 @@ export const CloudAuthModal: React.FC = () => {
     migrateLocalToCloud,
     signOutCloud,
     data,
+    isIos,
+    isInstalledPwa,
+    pushToast,
     pushEscapeHandler,
   } = useApp();
 
   const cardRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showBrowserFallback, setShowBrowserFallback] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   const embedded = isEmbeddedFrame();
+  const inAppBrowser = isInAppBrowser();
+  const isAndroid = isAndroidDevice();
 
   useFocusTrap(cardRef, cloudModalOpen);
 
@@ -69,31 +81,63 @@ export const CloudAuthModal: React.FC = () => {
   }, [cloudUser?.photoURL]);
 
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!cloudModalOpen) return undefined;
     return pushEscapeHandler(() => setCloudModalOpen(false));
   }, [cloudModalOpen, setCloudModalOpen, pushEscapeHandler]);
 
   const handleGoogle = async () => {
-    setFormError(null);
-    setShowBrowserFallback(false);
-    setBusy(true);
     try {
-      const signedIn = await loginWithGoogle();
+      const loginPromise = loginWithGoogle();
+      setFormError(null);
+      setErrorCode(null);
+      setShowBrowserFallback(false);
+      setBusy(true);
+      const signedIn = await loginPromise;
       if (!signedIn) return;
     } catch (err) {
-      if (isPopupFallbackError(err)) {
+      const code = getAuthErrorCode(err);
+      setErrorCode(code || null);
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setShowBrowserFallback(true);
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code?: unknown }).code)
-            : '';
-        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-          setFormError('Se cerró la ventana de acceso antes de completar el inicio de sesión.');
+        setFormError('Se cerró la ventana de acceso antes de completar el inicio de sesión.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setShowBrowserFallback(true);
+        setFormError(
+          'Este dominio todavía está terminando de autorizarse. Espera un minuto, recarga la página e inténtalo de nuevo.'
+        );
+      } else if (code === 'auth/popup-blocked' || isPopupFallbackError(err)) {
+        setShowBrowserFallback(true);
+        if (inAppBrowser) {
+          setFormError(
+            'El navegador interno de esta app bloquea el inicio de sesión con Google. Abre Tasks Done en Chrome o Safari.'
+          );
+        } else if (isIos && isInstalledPwa) {
+          setFormError(
+            'En iPhone, la app en pantalla de inicio puede bloquear la ventana de Google. Desactiva «Bloquear ventanas emergentes» en Ajustes > Safari o copia el enlace para abrirlo en Safari.'
+          );
+        } else if (isIos) {
+          setFormError(
+            'Safari bloqueó la ventana emergente de Google. Ve a Ajustes > Safari, desactiva «Bloquear ventanas emergentes» (o pulsa «Permitir» si aparece el aviso) y vuelve a intentarlo.'
+          );
+        } else if (isAndroid) {
+          setFormError(
+            'Tu navegador móvil bloqueó la ventana emergente de Google. Pulsa «Mostrar siempre» en el aviso inferior o permite ventanas emergentes en Menú (⋮) > Configuración > Configuración de sitios > Ventanas emergentes y redirecciones.'
+          );
         } else {
           setFormError(
-            'El navegador bloqueó la ventana de Google. Abre la aplicación en una pestaña nueva para iniciar sesión.'
+            'Tu navegador bloqueó la ventana emergente de Google. Permite ventanas emergentes para este sitio o abre la app en una pestaña nueva.'
           );
         }
+      } else if (code === 'auth/network-request-failed') {
+        setFormError('Sin conexión para conectar con Google. Revisa tu red e inténtalo de nuevo.');
       } else {
         setFormError(err instanceof Error ? err.message : 'Error al iniciar sesión con Google.');
       }
@@ -105,6 +149,25 @@ export const CloudAuthModal: React.FC = () => {
   const initials = (cloudUser?.displayName || cloudUser?.email || 'TD').slice(0, 2).toUpperCase();
   const visibleError = formError || formatCloudErrorMessage(cloudError);
   const externalUrl = typeof window !== 'undefined' ? window.location.href : '#';
+
+  const handleCopyLink = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(externalUrl);
+      } else {
+        window.prompt('Copia este enlace:', externalUrl);
+        return;
+      }
+      setCopiedLink(true);
+      pushToast('Enlace copiado. Pégalo en Chrome o Safari.');
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      window.prompt('Copia este enlace:', externalUrl);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -149,7 +212,14 @@ export const CloudAuthModal: React.FC = () => {
             <div className="modal-body">
               {visibleError && (
                 <div className="alert-banner danger" style={{ marginBottom: 12 }}>
-                  {visibleError}
+                  <div>
+                    <div>{visibleError}</div>
+                    {errorCode && (
+                      <div style={{ fontSize: '0.8125rem', opacity: 0.85, marginTop: 4 }}>
+                        Código: {errorCode}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -301,7 +371,20 @@ export const CloudAuthModal: React.FC = () => {
                     filtros y reportes sincronizados entre ordenador y móvil.
                   </p>
 
-                  {embedded && (
+                  {inAppBrowser && (
+                    <div className="alert-banner warning">
+                      <div>
+                        <strong>Navegador interno detectado</strong>
+                        <div style={{ marginTop: 2, fontSize: 'var(--text-sm)' }}>
+                          Google bloquea el inicio de sesión dentro del navegador interno de otras
+                          apps (como WhatsApp, Gmail o mensajería). Abre este enlace en Chrome o
+                          Safari.
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {embedded && !inAppBrowser && (
                     <div className="alert-banner warning">
                       <div>
                         <strong>Vista integrada detectada</strong>
@@ -330,6 +413,17 @@ export const CloudAuthModal: React.FC = () => {
                     <span>{busy || cloudSyncing ? 'Conectando...' : 'Continuar con Google'}</span>
                   </button>
 
+                  {inAppBrowser && isAndroid && (
+                    <a
+                      href={getAndroidChromeIntentUrl(externalUrl)}
+                      className="btn btn-primary btn-sm"
+                      style={{ width: '100%', justifyContent: 'center', gap: 6 }}
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                      Abrir en Chrome
+                    </a>
+                  )}
+
                   {(embedded || showBrowserFallback) && (
                     <a
                       href={externalUrl}
@@ -341,6 +435,22 @@ export const CloudAuthModal: React.FC = () => {
                       <ExternalLink size={14} aria-hidden="true" />
                       Abrir en el navegador para iniciar sesión
                     </a>
+                  )}
+
+                  {(inAppBrowser || isIos || isAndroid || showBrowserFallback) && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ width: '100%', justifyContent: 'center', gap: 6 }}
+                      onClick={() => void handleCopyLink()}
+                    >
+                      {copiedLink ? (
+                        <Check size={14} aria-hidden="true" />
+                      ) : (
+                        <Copy size={14} aria-hidden="true" />
+                      )}
+                      {copiedLink ? 'Enlace copiado' : 'Copiar enlace'}
+                    </button>
                   )}
 
                   <p
