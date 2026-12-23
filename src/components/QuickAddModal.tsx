@@ -204,7 +204,7 @@ export const QuickAddModal: React.FC = () => {
           endIndex,
         }));
     }
-    const existing = data.labels
+    const existing: AutocompleteCandidate[] = data.labels
       .filter((l) => !term || stripAccents(l.name).toLowerCase().includes(term))
       .slice(0, 6)
       .map((l) => ({
