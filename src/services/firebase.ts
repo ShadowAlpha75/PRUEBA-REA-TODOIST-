@@ -93,7 +93,7 @@ export function getFirebaseServices(): FirebaseConfigState {
       firestoreDatabaseId
     );
   } catch {
-    db = getFirestore(app, firestoreDatabaseId);
+    db = firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
   }
 
   cachedState = { configured: true, app, auth, db, databaseId: firestoreDatabaseId };

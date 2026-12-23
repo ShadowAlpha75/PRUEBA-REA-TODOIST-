@@ -263,7 +263,7 @@ export function mergeWorkspaces(local: WorkspaceData, cloud: WorkspaceData): Wor
   for (const t of local.tasks) {
     const existing = taskMap.get(t.id);
     if (!existing || t.updatedAt > existing.updatedAt) {
-      taskMap.set(t.id, t);
+      taskMap.set(t.id, existing ? { ...t, createdAt: existing.createdAt } : t);
     }
   }
 
@@ -296,7 +296,7 @@ export async function cloudUploadFullWorkspace(
   const db = getDbOrNull();
   if (!db) return;
 
-  const collections: Array<{ col: CollectionKey; items: Array<{ id: string }> }> = [
+  const collections: Array<{ col: CollectionKey; items: Array<{ id: string; createdAt?: string }> }> = [
     { col: 'projects', items: data.projects },
     { col: 'sections', items: data.sections },
     { col: 'tasks', items: data.tasks },
@@ -310,10 +310,17 @@ export async function cloudUploadFullWorkspace(
     const deleteOps: Array<{ col: CollectionKey; id: string }> = [];
     if (replaceAll) {
       for (const entry of collections) {
-        const keepIds = new Set(entry.items.map((x) => x.id));
+        const incomingById = new Map(entry.items.map((x) => [x.id, x]));
         const snap = await getDocs(collection(db, 'users', uid, entry.col));
         snap.docs.forEach((d) => {
-          if (!keepIds.has(d.id)) {
+          const incoming = incomingById.get(d.id);
+          const remoteCreatedAt = d.data()?.createdAt;
+          if (
+            !incoming ||
+            (typeof incoming.createdAt === 'string' &&
+              typeof remoteCreatedAt === 'string' &&
+              remoteCreatedAt !== incoming.createdAt)
+          ) {
             deleteOps.push({ col: entry.col, id: d.id });
           }
         });
