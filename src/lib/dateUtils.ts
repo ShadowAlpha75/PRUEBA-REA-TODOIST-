@@ -65,6 +65,15 @@ export function getTodayStr(now: Date = new Date()): string {
   return toDateStr(now);
 }
 
+/**
+ * Convierte un timestamp ISO a YYYY-MM-DD en la zona horaria local del dispositivo.
+ */
+export function toLocalDateFromIso(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return getTodayStr();
+  return toDateStr(d);
+}
+
 export function addDays(dateStr: string, days: number): string {
   const d = parseLocalDate(dateStr);
   d.setDate(d.getDate() + days);
@@ -173,16 +182,26 @@ export function isOverdue(
   return hh * 60 + mm < nowMinutes;
 }
 
+/**
+ * Evalúa si un recordatorio (fecha y hora locales) ya venció respecto a `now`.
+ */
+export function isReminderDue(
+  dateStr: string,
+  timeStr: string,
+  now: Date = new Date()
+): boolean {
+  const d = parseLocalDate(dateStr);
+  const [hh, mm] = timeStr.split(':').map(Number);
+  d.setHours(hh || 0, mm || 0, 0, 0);
+  return d.getTime() <= now.getTime();
+}
+
 export interface DateBadgeMeta {
   label: string;
   color: string;
   tone: 'overdue' | 'today' | 'tomorrow' | 'soon' | 'future';
 }
 
-/**
- * Colores oficiales de Todoist para fechas:
- * Rojo (vencida), Verde (hoy), Marrón (mañana), Morado (2–7 días), Gris (8+ días).
- */
 export function getDateBadgeMeta(
   dueDate: string,
   dueTime: string | null = null,
@@ -205,6 +224,20 @@ export function getDateBadgeMeta(
     return { label, color: 'var(--date-soon)', tone: 'soon' };
   }
   return { label, color: 'var(--date-future)', tone: 'future' };
+}
+
+export function getWeekendDate(now: Date = new Date()): string {
+  const today = getTodayStr(now);
+  const dow = now.getDay();
+  const offset = dow === 6 ? 0 : (6 - dow + 7) % 7;
+  return addDays(today, offset);
+}
+
+export function getNextMondayDate(now: Date = new Date()): string {
+  const today = getTodayStr(now);
+  const dow = now.getDay();
+  const offset = dow === 0 ? 1 : 8 - dow;
+  return addDays(today, offset);
 }
 
 export function timeToMinutes(timeStr: string): number {

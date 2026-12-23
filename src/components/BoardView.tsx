@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Calendar, Check, Clock, HardDrive, Plus, Repeat, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatDuration, getDateBadgeMeta } from '../lib/dateUtils';
 import { groupTasks, sortTasks } from '../lib/taskUtils';
-import { GroupBy, Priority, SortBy, Task } from '../types/models';
+import type { GroupBy, Priority, SortBy, Task } from '../types/models';
 
 interface BoardViewProps {
   tasks: Task[];
@@ -11,6 +11,19 @@ interface BoardViewProps {
   sortBy: SortBy;
   groupBy: GroupBy;
   showCompleted: boolean;
+}
+
+interface BoardDragState {
+  task: Task;
+  sourceGroupKey: string;
+  startX: number;
+  startY: number;
+  offsetX: number;
+  offsetY: number;
+  curX: number;
+  curY: number;
+  active: boolean;
+  targetColKey: string | null;
 }
 
 export const BoardView: React.FC<BoardViewProps> = ({
@@ -22,44 +35,155 @@ export const BoardView: React.FC<BoardViewProps> = ({
 }) => {
   const {
     data,
+    addTask,
     addSection,
     deleteSection,
     updateTask,
     toggleCompleteTask,
     setSelectedTaskId,
-    openQuickAdd,
+    pushToast,
   } = useApp();
 
-  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [addingCol, setAddingCol] = useState(false);
   const [newColName, setNewColName] = useState('');
+  const [inlineColKey, setInlineColKey] = useState<string | null>(null);
+  const [inlineTitle, setInlineTitle] = useState('');
+  const inlineInputRef = useRef<HTMLInputElement>(null);
 
-  const filtered = tasks.filter(
-    (t) => t.parentId === null && (showCompleted || !t.completed)
-  );
+  const [dragState, setDragState] = useState<BoardDragState | null>(null);
+  const dragRef = useRef<BoardDragState | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const filtered = tasks.filter((t) => t.parentId === null && (showCompleted || !t.completed));
   const sorted = sortTasks(filtered, sortBy);
   const effectiveGroup: GroupBy =
     groupBy === 'default' && !projectIdForSections ? 'priority' : groupBy;
   const groups = groupTasks(sorted, effectiveGroup, data, projectIdForSections);
 
-  const handleDropOnColumn = (e: React.DragEvent, groupKey: string, sectionId?: string | null) => {
-    e.preventDefault();
-    setDragOverKey(null);
-    const taskId = e.dataTransfer.getData('text/task-id');
-    if (!taskId) return;
+  const applyDrop = (task: Task, targetKey: string, sourceKey: string) => {
+    const col = groups.find((g) => g.key === targetKey);
+    if (!col || targetKey === sourceKey) return;
 
-    if (effectiveGroup === 'default' && sectionId !== undefined) {
-      updateTask(taskId, { sectionId });
-    } else if (effectiveGroup === 'priority' && groupKey.startsWith('p')) {
-      const p = Number(groupKey[1]) as Priority;
-      if (p >= 1 && p <= 4) updateTask(taskId, { priority: p });
-    } else if (effectiveGroup === 'project' && groupKey.startsWith('proj:')) {
-      updateTask(taskId, { projectId: groupKey.slice(5), sectionId: null });
-    } else if (effectiveGroup === 'date' && groupKey.startsWith('date:')) {
-      const val = groupKey.slice(5);
-      if (val === 'none') updateTask(taskId, { dueDate: null });
-      else if (val !== 'overdue') updateTask(taskId, { dueDate: val });
+    if (effectiveGroup === 'default' && col.sectionId !== undefined) {
+      updateTask(task.id, { sectionId: col.sectionId });
+    } else if (effectiveGroup === 'priority' && targetKey.startsWith('p')) {
+      const p = Number(targetKey[1]) as Priority;
+      if (p >= 1 && p <= 4) updateTask(task.id, { priority: p });
+    } else if (effectiveGroup === 'project' && targetKey.startsWith('proj:')) {
+      updateTask(task.id, { projectId: targetKey.slice(5), sectionId: null });
+    } else if (effectiveGroup === 'date' && targetKey.startsWith('date:')) {
+      const val = targetKey.slice(5);
+      if (val === 'none') {
+        updateTask(task.id, { dueDate: null });
+      } else if (val === 'overdue') {
+        pushToast('No se puede mover una tarea a la columna de vencidas.');
+      } else {
+        updateTask(task.id, { dueDate: val });
+      }
+    } else if (effectiveGroup === 'label' && targetKey.startsWith('lbl:')) {
+      const targetLbl = targetKey.slice(4);
+      const oldLbl = sourceKey.startsWith('lbl:') ? sourceKey.slice(4) : null;
+      let nextIds = oldLbl ? task.labelIds.filter((id) => id !== oldLbl) : [...task.labelIds];
+      if (targetLbl !== 'none' && !nextIds.includes(targetLbl)) {
+        nextIds = [...nextIds, targetLbl];
+      } else if (targetLbl === 'none') {
+        nextIds = [];
+      }
+      updateTask(task.id, { labelIds: nextIds });
     }
+  };
+
+  useEffect(() => {
+    if (!dragState) return undefined;
+
+    const onMove = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      if (!cur) return;
+      const dist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
+      const active = cur.active || dist >= 10;
+      let targetColKey: string | null = null;
+      if (active) {
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const colEl = el?.closest<HTMLElement>('[data-board-col-key]');
+        targetColKey = colEl?.dataset.boardColKey || null;
+      }
+      const next: BoardDragState = {
+        ...cur,
+        curX: e.clientX,
+        curY: e.clientY,
+        active,
+        targetColKey,
+      };
+      dragRef.current = next;
+      setDragState(next);
+    };
+
+    const onUp = () => {
+      const cur = dragRef.current;
+      dragRef.current = null;
+      setDragState(null);
+      if (!cur || !cur.active) return;
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 60);
+      if (cur.targetColKey) {
+        applyDrop(cur.task, cur.targetColKey, cur.sourceGroupKey);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [Boolean(dragState), groups, effectiveGroup]);
+
+  const startCardDrag = (e: React.PointerEvent, task: Task, sourceGroupKey: string) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const initial: BoardDragState = {
+      task,
+      sourceGroupKey,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      curX: e.clientX,
+      curY: e.clientY,
+      active: false,
+      targetColKey: null,
+    };
+    dragRef.current = initial;
+    setDragState(initial);
+  };
+
+  const handleInlineAdd = (e: React.FormEvent, colKey: string, sectionId?: string | null) => {
+    e.preventDefault();
+    const clean = inlineTitle.trim();
+    if (!clean) return;
+    addTask({
+      title: clean,
+      projectId:
+        effectiveGroup === 'project' && colKey.startsWith('proj:')
+          ? colKey.slice(5)
+          : projectIdForSections ?? 'inbox',
+      sectionId: effectiveGroup === 'default' ? sectionId ?? null : null,
+      priority:
+        effectiveGroup === 'priority' && colKey.startsWith('p')
+          ? (Number(colKey[1]) as Priority)
+          : 4,
+      labelIds:
+        effectiveGroup === 'label' && colKey.startsWith('lbl:') && colKey !== 'lbl:none'
+          ? [colKey.slice(4)]
+          : [],
+    });
+    setInlineTitle('');
+    window.requestAnimationFrame(() => inlineInputRef.current?.focus());
   };
 
   const handleCreateCol = (e: React.FormEvent) => {
@@ -74,37 +198,35 @@ export const BoardView: React.FC<BoardViewProps> = ({
     <div className="board-scroll" aria-label="Vista de tablero Kanban">
       {groups.map((col) => {
         const isSection = col.sectionId !== undefined && col.sectionId !== null;
+        const isDropTarget = dragState?.active && dragState.targetColKey === col.key;
+
         return (
           <section
             key={col.key}
-            className={`board-column ${dragOverKey === col.key ? 'drop-target-active' : ''}`}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOverKey(col.key);
-            }}
-            onDragLeave={() => setDragOverKey((cur) => (cur === col.key ? null : cur))}
-            onDrop={(e) => handleDropOnColumn(e, col.key, col.sectionId)}
+            data-board-col-key={col.key}
+            className={`board-column ${isDropTarget ? 'drop-target-active' : ''}`}
           >
             <div className="board-column-header">
               <span
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 6,
+                  gap: 7,
                   color: col.color || 'var(--text-primary)',
                 }}
               >
                 {col.label || 'Tareas'}
-                <span className="section-count">{col.tasks.length}</span>
+                <span className="section-count tabular-nums">{col.tasks.length}</span>
               </span>
               {isSection && col.sectionId && (
                 <button
                   type="button"
                   className="icon-btn sm"
+                  aria-label="Eliminar sección"
                   title="Eliminar sección"
                   onClick={() => deleteSection(col.sectionId!)}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={14} />
                 </button>
               )}
             </div>
@@ -114,32 +236,35 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 const dateMeta = task.dueDate ? getDateBadgeMeta(task.dueDate, task.dueTime) : null;
                 const subs = data.tasks.filter((s) => s.parentId === task.id);
                 const doneSubs = subs.filter((s) => s.completed).length;
+                const isDraggingSource = dragState?.active && dragState.task.id === task.id;
 
                 return (
                   <article
                     key={task.id}
-                    className={`board-card ${task.completed ? 'completed' : ''}`}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('text/task-id', task.id);
-                      e.dataTransfer.effectAllowed = 'move';
+                    className={`board-card ${task.completed ? 'completed' : ''} ${
+                      isDraggingSource ? 'is-dragging-source' : ''
+                    }`}
+                    onPointerDown={(e) => startCardDrag(e, task, col.key)}
+                    onClick={() => {
+                      if (suppressClickRef.current) return;
+                      setSelectedTaskId(task.id);
                     }}
-                    onClick={() => setSelectedTaskId(task.id)}
                   >
                     <button
                       type="button"
                       className={`task-checkbox p${task.priority} ${task.completed ? 'checked' : ''}`}
+                      aria-label={task.completed ? 'Marcar pendiente' : `Completar ${task.title}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         toggleCompleteTask(task.id);
                       }}
                     >
-                      <Check size={11} strokeWidth={3} className="check-icon" />
+                      <Check size={12} strokeWidth={3} className="check-icon" />
                     </button>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div
                         style={{
-                          fontSize: 13.5,
+                          fontSize: 'var(--text-body)',
                           fontWeight: 500,
                           textDecoration: task.completed ? 'line-through' : 'none',
                         }}
@@ -154,14 +279,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
                       <div className="task-row-meta" style={{ marginTop: 6 }}>
                         {dateMeta && (
                           <span className="meta-pill" style={{ color: dateMeta.color }}>
-                            <Calendar size={11} />
+                            <Calendar size={12} aria-hidden="true" />
                             {dateMeta.label}
-                            {task.recurrence && <Repeat size={10} />}
+                            {task.recurrence && <Repeat size={11} aria-hidden="true" />}
                           </span>
                         )}
                         {task.durationMinutes && (
-                          <span className="meta-pill">
-                            <Clock size={11} /> {formatDuration(task.durationMinutes)}
+                          <span className="meta-pill tabular-nums">
+                            <Clock size={12} aria-hidden="true" /> {formatDuration(task.durationMinutes)}
                           </span>
                         )}
                         {subs.length > 0 && (
@@ -171,7 +296,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
                         )}
                         {task.attachments.length > 0 && (
                           <span className="meta-pill" style={{ color: 'var(--info)' }}>
-                            <HardDrive size={11} /> {task.attachments.length}
+                            <HardDrive size={12} aria-hidden="true" /> {task.attachments.length}
                           </span>
                         )}
                       </div>
@@ -181,24 +306,59 @@ export const BoardView: React.FC<BoardViewProps> = ({
               })}
             </div>
 
-            <button
-              type="button"
-              className="inline-add-btn"
-              style={{ marginTop: 8 }}
-              onClick={() =>
-                openQuickAdd({
-                  projectId: projectIdForSections,
-                  sectionId: effectiveGroup === 'default' ? (col.sectionId ?? null) : null,
-                  priority:
-                    effectiveGroup === 'priority' && col.key.startsWith('p')
-                      ? (Number(col.key[1]) as Priority)
-                      : undefined,
-                })
-              }
-            >
-              <Plus size={14} color="var(--accent)" />
-              Añadir tarea
-            </button>
+            {inlineColKey === col.key ? (
+              <form
+                onSubmit={(e) => handleInlineAdd(e, col.key, col.sectionId)}
+                style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}
+              >
+                <input
+                  ref={inlineInputRef}
+                  autoFocus
+                  className="input"
+                  value={inlineTitle}
+                  onChange={(e) => setInlineTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setInlineColKey(null);
+                      setInlineTitle('');
+                    }
+                  }}
+                  placeholder="Título y Enter para añadir..."
+                />
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={!inlineTitle.trim()}
+                  >
+                    Añadir
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setInlineColKey(null);
+                      setInlineTitle('');
+                    }}
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <button
+                type="button"
+                className="inline-add-btn"
+                style={{ marginTop: 8 }}
+                onClick={() => {
+                  setInlineColKey(col.key);
+                  setInlineTitle('');
+                }}
+              >
+                <Plus size={15} color="var(--accent)" aria-hidden="true" />
+                Añadir tarea
+              </button>
+            )}
           </section>
         );
       })}
@@ -216,6 +376,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 className="input"
                 value={newColName}
                 onChange={(e) => setNewColName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setAddingCol(false);
+                    setNewColName('');
+                  }
+                }}
                 placeholder="Nombre de columna..."
               />
               <div style={{ display: 'flex', gap: 6 }}>
@@ -233,9 +399,21 @@ export const BoardView: React.FC<BoardViewProps> = ({
             </form>
           ) : (
             <button type="button" className="board-add-col" onClick={() => setAddingCol(true)}>
-              <Plus size={15} /> Añadir sección
+              <Plus size={15} aria-hidden="true" /> Añadir sección
             </button>
           )}
+        </div>
+      )}
+
+      {dragState?.active && (
+        <div
+          className="drag-ghost"
+          style={{
+            left: dragState.curX - dragState.offsetX,
+            top: dragState.curY - dragState.offsetY,
+          }}
+        >
+          {dragState.task.title}
         </div>
       )}
     </div>

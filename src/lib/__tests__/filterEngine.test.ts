@@ -4,9 +4,11 @@ import {
   evaluateFilterQuery,
   validateFilterQuery,
 } from '../filterEngine';
+import { getUpcomingTasks, wouldCreateProjectCycle } from '../projectUtils';
+import { sanitizeExternalUrl } from '../../services/googleDrive';
 import { createSeedData } from '../../data/seedData';
 
-describe('filterEngine', () => {
+describe('filterEngine y utilidades V2', () => {
   const fixedNow = new Date(2026, 11, 22, 10, 0, 0);
   const data = createSeedData(fixedNow);
 
@@ -22,13 +24,13 @@ describe('filterEngine', () => {
     const segs = evaluateFilterQuery('(hoy | vencidas) & (p1 | p2)', data, fixedNow);
     expect(segs.length).toBe(1);
     const ids = segs[0].tasks.map((t) => t.id);
-    expect(ids).toContain('task_1'); // vencida p1
-    expect(ids).toContain('task_2'); // hoy p2
-    expect(ids).toContain('task_3'); // hoy p1
-    expect(ids).not.toContain('task_5'); // hoy p4
+    expect(ids).toContain('task_1');
+    expect(ids).toContain('task_2');
+    expect(ids).toContain('task_3');
+    expect(ids).not.toContain('task_5');
   });
 
-  it('evalúa consultas multilista separadas por coma (Matriz de Eisenhower)', () => {
+  it('evalúa consultas multilista separadas por coma', () => {
     const segs = evaluateFilterQuery('p1, p2, p3, p4', data, fixedNow);
     expect(segs.length).toBe(4);
     expect(segs[0].tasks.every((t) => t.priority === 1)).toBe(true);
@@ -42,12 +44,12 @@ describe('filterEngine', () => {
     const deep = evaluateFilterQuery('##Trabajo', data, fixedNow)[0].tasks.map((t) => t.id);
 
     expect(exact).toContain('task_1');
-    expect(exact).not.toContain('task_3'); // está en subproyecto Lanzamiento Q1
+    expect(exact).not.toContain('task_3');
     expect(deep).toContain('task_1');
-    expect(deep).toContain('task_3'); // subproyecto incluido
+    expect(deep).toContain('task_3');
   });
 
-  it('soporta comodines *, secciones /, subtareas y buscar:', () => {
+  it('soporta comodines *, secciones /, subtareas y buscar: en comentarios', () => {
     const byWildcard = evaluateFilterQuery('@urg*', data, fixedNow)[0].tasks;
     expect(byWildcard.length).toBeGreaterThan(0);
 
@@ -57,8 +59,45 @@ describe('filterEngine', () => {
     const noSubtasks = evaluateFilterQuery('sin fecha & !subtarea', data, fixedNow)[0].tasks;
     expect(noSubtasks.every((t) => t.parentId === null && t.dueDate === null)).toBe(true);
 
-    const search = evaluateFilterQuery('buscar: presupuesto', data, fixedNow)[0].tasks.map((t) => t.id);
-    expect(search).toContain('task_1');
+    const dataWithComment = {
+      ...data,
+      tasks: data.tasks.map((t) =>
+        t.id === 'task_2'
+          ? {
+              ...t,
+              comments: [
+                {
+                  id: 'c_test',
+                  author: 'Ana',
+                  text: 'Revisar factura especial',
+                  createdAt: fixedNow.toISOString(),
+                },
+              ],
+            }
+          : t
+      ),
+    };
+    const searchComment = evaluateFilterQuery('buscar: factura especial', dataWithComment, fixedNow)[0].tasks.map((t) => t.id);
+    expect(searchComment).toContain('task_2');
+  });
+
+  it('detecta ciclos en jerarquía de proyectos y unifica getUpcomingTasks', () => {
+    // proj_launch es hijo de proj_work
+    expect(wouldCreateProjectCycle('proj_work', 'proj_work', data.projects)).toBe(true);
+    expect(wouldCreateProjectCycle('proj_work', 'proj_launch', data.projects)).toBe(true);
+    expect(wouldCreateProjectCycle('proj_work', 'proj_personal', data.projects)).toBe(false);
+
+    const upcoming = getUpcomingTasks(data.tasks, '2026-12-22', false);
+    expect(upcoming.every((t) => t.dueDate !== null && !t.completed)).toBe(true);
+  });
+
+  it('sanitiza URLs externas permitiendo solo http/https', () => {
+    expect(sanitizeExternalUrl('https://docs.google.com/document/d/123')).toBe(
+      'https://docs.google.com/document/d/123'
+    );
+    expect(sanitizeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(sanitizeExternalUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(sanitizeExternalUrl('')).toBeNull();
   });
 
   it('genera consultas válidas con el Asistente de filtros en español', () => {

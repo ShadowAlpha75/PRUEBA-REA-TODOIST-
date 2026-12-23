@@ -78,6 +78,15 @@ export interface Task {
   updatedAt: string;
 }
 
+export interface CompletionRecord {
+  id: string;
+  taskId: string;
+  projectId: string;
+  completedAt: string;
+  karmaDelta: number;
+  isRecurring: boolean;
+}
+
 export interface Section {
   id: string;
   projectId: string;
@@ -181,6 +190,9 @@ export interface UserSettings {
   daysOff: number[];
   vacationMode: boolean;
   celebrationsEnabled: boolean;
+  soundEnabled: boolean;
+  hapticsEnabled: boolean;
+  lastOverduePenaltyDate?: string;
   currentDailyStreak: number;
   longestDailyStreak: number;
   currentWeeklyStreak: number;
@@ -198,6 +210,7 @@ export interface WorkspaceData {
   labels: Label[];
   filters: CustomFilter[];
   activity: ActivityEvent[];
+  completions: CompletionRecord[];
   settings: UserSettings;
 }
 
@@ -213,32 +226,32 @@ export type NavTarget =
   | { kind: 'drive' };
 
 export const PROJECT_COLORS: { name: string; hex: string }[] = [
-  { name: 'Rojo baya', hex: '#B8256F' },
-  { name: 'Rojo bermellón', hex: '#D1453B' },
-  { name: 'Naranja', hex: '#EB8909' },
-  { name: 'Amarillo ocre', hex: '#CF9700' },
-  { name: 'Verde oliva', hex: '#AFB83B' },
-  { name: 'Verde lima', hex: '#7ECC49' },
-  { name: 'Verde', hex: '#299438' },
-  { name: 'Verde menta', hex: '#6ACCBC' },
-  { name: 'Verde azulado', hex: '#158FAD' },
-  { name: 'Azul cielo', hex: '#14AAF5' },
-  { name: 'Azul claro', hex: '#96C3EB' },
-  { name: 'Azul', hex: '#246FE0' },
-  { name: 'Uva', hex: '#6E56CF' },
-  { name: 'Ciruela', hex: '#884DFF' },
-  { name: 'Lavanda', hex: '#AF38EB' },
-  { name: 'Magenta', hex: '#E05194' },
-  { name: 'Salmón', hex: '#FF8D85' },
-  { name: 'Grafito', hex: '#808080' },
+  { name: 'Azul cobalto', hex: '#1d4ed8' },
+  { name: 'Azul cielo', hex: '#0284c7' },
+  { name: 'Cian', hex: '#0e7490' },
+  { name: 'Verde esmeralda', hex: '#047857' },
+  { name: 'Verde', hex: '#15803d' },
+  { name: 'Verde oliva', hex: '#65a30d' },
+  { name: 'Ámbar', hex: '#b45309' },
+  { name: 'Naranja', hex: '#c2410c' },
+  { name: 'Rojo señal', hex: '#c9382e' },
+  { name: 'Rosa intenso', hex: '#be123c' },
+  { name: 'Magenta', hex: '#a21caf' },
+  { name: 'Índigo', hex: '#4338ca' },
+  { name: 'Azul pizarra', hex: '#334155' },
+  { name: 'Grafito', hex: '#52525b' },
+  { name: 'Piedra', hex: '#57534e' },
+  { name: 'Turquesa', hex: '#0f766e' },
+  { name: 'Bronce', hex: '#854d0e' },
+  { name: 'Carbón', hex: '#3f3f46' },
 ];
 
 export const PRIORITY_META: Record<
   Priority,
   { label: string; short: string; color: string; bg: string }
 > = {
-  1: { label: 'Prioridad 1 (Urgente)', short: 'P1', color: '#D1453B', bg: 'rgba(209, 69, 59, 0.12)' },
-  2: { label: 'Prioridad 2 (Alta)', short: 'P2', color: '#EB8909', bg: 'rgba(235, 137, 9, 0.12)' },
-  3: { label: 'Prioridad 3 (Media)', short: 'P3', color: '#246FE0', bg: 'rgba(36, 111, 224, 0.12)' },
-  4: { label: 'Prioridad 4 (Normal)', short: 'P4', color: '#808080', bg: 'rgba(128, 128, 128, 0.1)' },
+  1: { label: 'Prioridad 1 (Urgente)', short: 'P1', color: 'var(--p1)', bg: 'var(--danger-soft)' },
+  2: { label: 'Prioridad 2 (Alta)', short: 'P2', color: 'var(--p2)', bg: 'var(--warning-soft)' },
+  3: { label: 'Prioridad 3 (Media)', short: 'P3', color: 'var(--p3)', bg: 'var(--info-soft)' },
+  4: { label: 'Prioridad 4 (Normal)', short: 'P4', color: 'var(--p4)', bg: 'var(--bg-surface-muted)' },
 };

@@ -1,8 +1,83 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function hasValidId(docId) {
+      return request.resource.data.id is string && request.resource.data.id == docId;
+    }
+
+    match /users/{userId} {
+      match /projects/{projectId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidId(projectId)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 120;
+      }
+
+      match /sections/{sectionId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidId(sectionId)
+          && request.resource.data.projectId is string
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 120;
+      }
+
+      match /tasks/{taskId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidId(taskId)
+          && request.resource.data.title is string
+          && request.resource.data.title.size() > 0
+          && request.resource.data.title.size() <= 500
+          && request.resource.data.priority is int
+          && request.resource.data.priority >= 1
+          && request.resource.data.priority <= 4;
+      }
+
+      match /labels/{labelId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidId(labelId)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 80;
+      }
+
+      match /filters/{filterId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidId(filterId)
+          && request.resource.data.name is string
+          && request.resource.data.query is string
+          && request.resource.data.query.size() <= 400;
+      }
+
+      match /activity/{eventId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidId(eventId)
+          && request.resource.data.type is string
+          && request.resource.data.timestamp is string;
+      }
+
+      match /completions/{completionId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidId(completionId)
+          && request.resource.data.taskId is string
+          && request.resource.data.completedAt is string;
+      }
+
+      match /settings/profile {
+        allow read, write: if isOwner(userId);
+      }
     }
   }
 }

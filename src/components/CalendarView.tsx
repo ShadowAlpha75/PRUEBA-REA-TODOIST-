@@ -1,15 +1,19 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   PanelRight,
   Plus,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   addDays,
   formatDuration,
+  formatLongDateES,
   formatMonthYearES,
   getMonthGridDates,
   getTodayStr,
@@ -19,7 +23,16 @@ import {
   timeToMinutes,
   WEEKDAYS_SHORT_ES,
 } from '../lib/dateUtils';
-import { PRIORITY_META, Task } from '../types/models';
+import {
+  nearestSnapPoint,
+  project,
+  rubberband,
+  SPRING_SHEET,
+  SPRING_UI,
+  VelocityTracker,
+} from '../lib/physics';
+import { PRIORITY_META } from '../types/models';
+import type { Task } from '../types/models';
 
 type CalendarMode = 'day' | 'week' | 'month';
 
@@ -30,7 +43,7 @@ interface CalendarViewProps {
   projectIdDefault?: string;
 }
 
-const HOUR_START = 6;
+const HOUR_START = 0;
 const HOUR_END = 23;
 const HOUR_HEIGHT = 56;
 const HOURS = Array.from({ length: HOUR_END - HOUR_START + 1 }, (_, i) => HOUR_START + i);
@@ -43,21 +56,25 @@ interface PositionedEvent {
   totalCols: number;
 }
 
-/**
- * Distribuye tareas solapadas lado a lado en la grilla horaria.
- */
-function layoutDayEvents(dayTasks: Task[]): PositionedEvent[] {
-  const sorted = [...dayTasks].sort((a, b) => {
-    return timeToMinutes(a.dueTime || '09:00') - timeToMinutes(b.dueTime || '09:00');
-  });
+function layoutDayEvents(
+  dayTasks: Task[],
+  resizePreview: { taskId: string; durationMinutes: number } | null
+): PositionedEvent[] {
+  const sorted = [...dayTasks].sort(
+    (a, b) => timeToMinutes(a.dueTime || '09:00') - timeToMinutes(b.dueTime || '09:00')
+  );
+
+  const getDur = (t: Task) =>
+    resizePreview && resizePreview.taskId === t.id
+      ? resizePreview.durationMinutes
+      : Math.max(25, t.durationMinutes ?? 45);
 
   const clusters: Task[][] = [];
   let clusterEnd = -1;
 
   for (const t of sorted) {
     const start = timeToMinutes(t.dueTime || '09:00');
-    const dur = Math.max(25, t.durationMinutes ?? 45);
-    const end = start + dur;
+    const end = start + getDur(t);
     if (clusters.length === 0 || start >= clusterEnd) {
       clusters.push([t]);
       clusterEnd = end;
@@ -74,7 +91,7 @@ function layoutDayEvents(dayTasks: Task[]): PositionedEvent[] {
 
     for (const t of cluster) {
       const start = timeToMinutes(t.dueTime || '09:00');
-      const dur = Math.max(25, t.durationMinutes ?? 45);
+      const dur = getDur(t);
       let col = colEnds.findIndex((e) => e <= start);
       if (col === -1) {
         col = colEnds.length;
@@ -88,14 +105,24 @@ function layoutDayEvents(dayTasks: Task[]): PositionedEvent[] {
     const totalCols = Math.max(1, colEnds.length);
     for (const item of assigned) {
       const start = timeToMinutes(item.task.dueTime || '09:00');
-      const dur = Math.max(25, item.task.durationMinutes ?? 45);
+      const dur = getDur(item.task);
       const top = Math.max(0, ((start - HOUR_START * 60) / 60) * HOUR_HEIGHT);
-      const height = Math.max(24, (dur / 60) * HOUR_HEIGHT);
+      const height = Math.max(26, (dur / 60) * HOUR_HEIGHT);
       out.push({ task: item.task, top, height, colIndex: item.col, totalCols });
     }
   }
 
   return out;
+}
+
+interface CalDragState {
+  task: Task;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  active: boolean;
+  targetSlot: string | null;
 }
 
 export const CalendarView: React.FC<CalendarViewProps> = ({
@@ -104,13 +131,70 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   showCompleted,
   projectIdDefault,
 }) => {
-  const { data, updateTask, setSelectedTaskId, openQuickAdd, pushToast } = useApp();
+  const {
+    data,
+    updateTask,
+    toggleCompleteTask,
+    setSelectedTaskId,
+    openQuickAdd,
+    pushToast,
+    pushEscapeHandler,
+  } = useApp();
   const todayStr = getTodayStr();
 
-  const [mode, setMode] = useState<CalendarMode>(initialMode);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 860 : false
+  );
+  const [mode, setMode] = useState<CalendarMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth <= 860 ? 'day' : initialMode
+  );
   const [anchorDate, setAnchorDate] = useState<string>(todayStr);
-  const [planOpen, setPlanOpen] = useState(true);
-  const [dragHighlight, setDragHighlight] = useState<string | null>(null);
+  const [planOpen, setPlanOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 860 : true
+  );
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [monthExpandedDate, setMonthExpandedDate] = useState<string | null>(null);
+  const [resizePreview, setResizePreview] = useState<{
+    taskId: string;
+    durationMinutes: number;
+  } | null>(null);
+  const [dragState, setDragState] = useState<CalDragState | null>(null);
+  const dragRef = useRef<CalDragState | null>(null);
+  const suppressClickRef = useRef(false);
+  const timeWrapRef = useRef<HTMLDivElement>(null);
+
+  // Física del Bottom Sheet móvil
+  const [sheetY, setSheetY] = useState(0);
+  const sheetDragStartRef = useRef<number | null>(null);
+  const sheetVelRef = useRef(new VelocityTracker());
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth <= 860);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Sincronizar initialMode de forma reactiva
+  useEffect(() => {
+    setMode(isMobile ? 'day' : initialMode);
+  }, [initialMode, isMobile]);
+
+  // Desplazamiento inicial a las 07:00
+  useEffect(() => {
+    if (mode !== 'month' && timeWrapRef.current) {
+      timeWrapRef.current.scrollTop = 7 * HOUR_HEIGHT;
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    if (!mobileSheetOpen) return undefined;
+    return pushEscapeHandler(() => setMobileSheetOpen(false));
+  }, [mobileSheetOpen, pushEscapeHandler]);
+
+  useEffect(() => {
+    if (!monthExpandedDate) return undefined;
+    return pushEscapeHandler(() => setMonthExpandedDate(null));
+  }, [monthExpandedDate, pushEscapeHandler]);
 
   const visibleTasks = useMemo(
     () => tasks.filter((t) => t.parentId === null && (showCompleted || !t.completed)),
@@ -123,10 +207,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const monthDays =
     mode === 'month' ? getMonthGridDates(anchorObj.getFullYear(), anchorObj.getMonth()) : [];
 
-  const overdueForPlan = visibleTasks.filter((t) => !t.completed && t.dueDate && t.dueDate < todayStr);
-  const unscheduledForPlan = data.tasks.filter(
-    (t) => !t.completed && t.parentId === null && !t.dueDate
+  const overdueForPlan = visibleTasks.filter(
+    (t) => !t.completed && t.dueDate && t.dueDate < todayStr
   );
+  const unscheduledForPlan = data.tasks.filter((t) => {
+    if (t.completed || t.parentId !== null || t.dueDate) return false;
+    return projectIdDefault ? t.projectId === projectIdDefault : true;
+  });
 
   const navigatePeriod = (dir: -1 | 1) => {
     if (mode === 'day') setAnchorDate(addDays(anchorDate, dir));
@@ -139,47 +226,146 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     }
   };
 
-  const handleDropOnSlot = (e: React.DragEvent, dateStr: string, timeStr: string | null) => {
-    e.preventDefault();
-    setDragHighlight(null);
-    const taskId = e.dataTransfer.getData('text/task-id');
-    if (!taskId) return;
-    const target = data.tasks.find((t) => t.id === taskId);
-    updateTask(taskId, {
-      dueDate: dateStr,
-      dueTime: timeStr,
-      durationMinutes: timeStr ? (target?.durationMinutes ?? 60) : target?.durationMinutes ?? null,
-    });
-    pushToast(timeStr ? `Programada: ${dateStr} ${timeStr}` : `Movida a ${dateStr}`);
+  // Arrastre por Pointer Events en el calendario y panel Planificar
+  useEffect(() => {
+    if (!dragState) return undefined;
+
+    const onMove = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      if (!cur) return;
+      const dist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
+      const active = cur.active || dist >= 10;
+      let targetSlot: string | null = null;
+      if (active) {
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const dropEl = el?.closest<HTMLElement>('[data-cal-drop]');
+        targetSlot = dropEl?.dataset.calDrop || null;
+      }
+      const next: CalDragState = {
+        ...cur,
+        curX: e.clientX,
+        curY: e.clientY,
+        active,
+        targetSlot,
+      };
+      dragRef.current = next;
+      setDragState(next);
+    };
+
+    const onUp = () => {
+      const cur = dragRef.current;
+      dragRef.current = null;
+      setDragState(null);
+      if (!cur || !cur.active) return;
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 60);
+
+      const slot = cur.targetSlot;
+      if (!slot) return;
+
+      if (slot === 'unscheduled') {
+        updateTask(cur.task.id, { dueDate: null, dueTime: null });
+        pushToast('Movida a Sin fecha');
+      } else if (slot.startsWith('allday:')) {
+        const dateStr = slot.slice(7);
+        updateTask(cur.task.id, { dueDate: dateStr, dueTime: null });
+        pushToast(`Movida a ${dateStr}`);
+      } else if (slot.startsWith('month:')) {
+        // Preservar dueTime en vista Mes
+        const dateStr = slot.slice(6);
+        updateTask(cur.task.id, { dueDate: dateStr, dueTime: cur.task.dueTime });
+        pushToast(`Movida a ${dateStr}`);
+      } else if (slot.startsWith('slot:')) {
+        const [, dateStr, timeStr] = slot.split('|');
+        if (dateStr && timeStr) {
+          updateTask(cur.task.id, {
+            dueDate: dateStr,
+            dueTime: timeStr,
+            durationMinutes: cur.task.durationMinutes ?? 60,
+          });
+          pushToast(`Programada: ${dateStr} ${timeStr}`);
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [Boolean(dragState), pushToast, updateTask]);
+
+  const startCalDrag = (e: React.PointerEvent, task: Task) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button, .cal-resize-handle')) return;
+    const initial: CalDragState = {
+      task,
+      startX: e.clientX,
+      startY: e.clientY,
+      curX: e.clientX,
+      curY: e.clientY,
+      active: false,
+      targetSlot: null,
+    };
+    dragRef.current = initial;
+    setDragState(initial);
   };
 
-  const handleDropOnUnscheduled = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragHighlight(null);
-    const taskId = e.dataTransfer.getData('text/task-id');
-    if (!taskId) return;
-    updateTask(taskId, { dueDate: null, dueTime: null });
-    pushToast('Fecha eliminada (movida a Sin fecha)');
-  };
-
-  const startResizeDuration = (e: React.MouseEvent, task: Task) => {
+  // Resize con vista previa local y 1 solo commit en pointerup
+  const startResizeDuration = (e: React.PointerEvent, task: Task) => {
     e.stopPropagation();
     e.preventDefault();
     const startY = e.clientY;
     const initialDur = task.durationMinutes ?? 45;
+    let latestDur = initialDur;
+    setResizePreview({ taskId: task.id, durationMinutes: initialDur });
 
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       const deltaPx = ev.clientY - startY;
-      const deltaMin = Math.round((deltaPx / HOUR_HEIGHT) * 60 / 15) * 15;
-      const nextDur = Math.max(15, Math.min(480, initialDur + deltaMin));
-      updateTask(task.id, { durationMinutes: nextDur });
+      const deltaMin = Math.round(((deltaPx / HOUR_HEIGHT) * 60) / 15) * 15;
+      latestDur = Math.max(15, Math.min(480, initialDur + deltaMin));
+      setResizePreview({ taskId: task.id, durationMinutes: latestDur });
     };
     const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      setResizePreview(null);
+      if (latestDur !== initialDur) {
+        updateTask(task.id, { durationMinutes: latestDur }, true);
+      }
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Gestos del Bottom Sheet móvil
+  const onSheetPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    sheetDragStartRef.current = e.clientY;
+    sheetVelRef.current.reset();
+    sheetVelRef.current.add(e.clientX, e.clientY);
+  };
+  const onSheetPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (sheetDragStartRef.current === null) return;
+    const dy = e.clientY - sheetDragStartRef.current;
+    sheetVelRef.current.add(e.clientX, e.clientY);
+    setSheetY(dy < 0 ? rubberband(dy, 240, 0.45) : dy);
+  };
+  const onSheetPointerUp = () => {
+    if (sheetDragStartRef.current === null) return;
+    const { vy } = sheetVelRef.current.getVelocity();
+    const projected = sheetY + project(vy, 0.992);
+    const snap = nearestSnapPoint(projected, [0, 320]);
+    sheetDragStartRef.current = null;
+    if (snap === 320) {
+      setMobileSheetOpen(false);
+    }
+    setSheetY(0);
   };
 
   const now = new Date();
@@ -190,13 +376,145 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       : null;
 
   const gridTemplateCols =
-    mode === 'day' ? '56px minmax(0, 1fr)' : '56px repeat(7, minmax(115px, 1fr))';
+    mode === 'day' ? '58px minmax(0, 1fr)' : '58px repeat(7, minmax(118px, 1fr))';
+
+  const planPanelBody = (
+    <div className="plan-sidebar-body">
+      <div>
+        <div className="plan-group-title" style={{ color: 'var(--date-overdue)' }}>
+          <span>Vencidas</span>
+          <span className="tabular-nums">{overdueForPlan.length}</span>
+        </div>
+        {overdueForPlan.length === 0 ? (
+          <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-tertiary)', margin: 0 }}>
+            Sin tareas vencidas.
+          </p>
+        ) : (
+          overdueForPlan.map((t) => (
+            <div
+              key={t.id}
+              className="plan-card"
+              onPointerDown={(e) => {
+                if (!isMobile) startCalDrag(e, t);
+              }}
+              onClick={() => {
+                if (suppressClickRef.current) return;
+                setSelectedTaskId(t.id);
+                setMobileSheetOpen(false);
+              }}
+              style={{ borderLeft: `3px solid ${PRIORITY_META[t.priority].color}` }}
+            >
+              <div style={{ fontWeight: 500 }}>{t.title}</div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginTop: 4,
+                  fontSize: 'var(--text-sm)',
+                  color: 'var(--date-overdue)',
+                }}
+              >
+                <span>{t.dueDate}</span>
+                {isMobile && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ minHeight: 30, padding: '2px 8px' }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateTask(t.id, { dueDate: anchorDate });
+                      pushToast(`Movida a ${anchorDate}`);
+                    }}
+                  >
+                    Mover aquí
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div
+        data-cal-drop="unscheduled"
+        className={
+          dragState?.active && dragState.targetSlot === 'unscheduled' ? 'drop-target-active' : ''
+        }
+        style={{ borderRadius: 8, padding: 4, flex: 1 }}
+      >
+        <div className="plan-group-title">
+          <span>Sin fecha</span>
+          <span className="tabular-nums">{unscheduledForPlan.length}</span>
+        </div>
+        {unscheduledForPlan.length === 0 ? (
+          <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-tertiary)', margin: 0 }}>
+            Todas tus tareas tienen fecha. Arrastra una aquí para quitar su fecha.
+          </p>
+        ) : (
+          unscheduledForPlan.map((t) => (
+            <div
+              key={t.id}
+              className="plan-card"
+              onPointerDown={(e) => {
+                if (!isMobile) startCalDrag(e, t);
+              }}
+              onClick={() => {
+                if (suppressClickRef.current) return;
+                setSelectedTaskId(t.id);
+                setMobileSheetOpen(false);
+              }}
+              style={{ borderLeft: `3px solid ${PRIORITY_META[t.priority].color}` }}
+            >
+              <div style={{ fontWeight: 500 }}>{t.title}</div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginTop: 4,
+                  fontSize: 'var(--text-sm)',
+                  color: 'var(--text-tertiary)',
+                }}
+              >
+                <span>
+                  {t.durationMinutes && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <Clock size={12} aria-hidden="true" /> {formatDuration(t.durationMinutes)}
+                    </span>
+                  )}
+                </span>
+                {isMobile && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ minHeight: 30, padding: '2px 8px' }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateTask(t.id, { dueDate: anchorDate, dueTime: '09:00', durationMinutes: t.durationMinutes ?? 60 });
+                      pushToast(`Programada para ${anchorDate} 09:00`);
+                    }}
+                  >
+                    Asignar
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+
+  const monthExpandedTasks = monthExpandedDate
+    ? visibleTasks.filter((t) => t.dueDate === monthExpandedDate)
+    : [];
 
   return (
     <div className="calendar-shell" aria-label="Vista de calendario">
       <div className="calendar-main">
         <div className="calendar-toolbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -220,15 +538,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             >
               <ChevronRight size={16} />
             </button>
-            <strong style={{ fontSize: 14.5, marginLeft: 4 }}>
+            <strong style={{ fontSize: 'var(--text-heading)', marginLeft: 2 }}>
               {formatMonthYearES(anchorObj.getFullYear(), anchorObj.getMonth())}
             </strong>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div className="segmented" role="tablist">
+            <div className="segmented" role="tablist" aria-label="Modo de calendario">
               <button
                 type="button"
+                role="tab"
+                aria-selected={mode === 'day'}
                 className={mode === 'day' ? 'active' : ''}
                 onClick={() => setMode('day')}
               >
@@ -236,6 +556,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={mode === 'week'}
                 className={mode === 'week' ? 'active' : ''}
                 onClick={() => setMode('week')}
               >
@@ -243,6 +565,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={mode === 'month'}
                 className={mode === 'month' ? 'active' : ''}
                 onClick={() => setMode('month')}
               >
@@ -251,36 +575,37 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
             <button
               type="button"
-              className={`btn btn-secondary btn-sm ${planOpen ? 'active' : ''}`}
-              onClick={() => setPlanOpen((v) => !v)}
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                if (isMobile) setMobileSheetOpen(true);
+                else setPlanOpen((v) => !v);
+              }}
             >
-              <PanelRight size={14} /> Planificar
+              <PanelRight size={14} aria-hidden="true" /> Planificar
             </button>
           </div>
         </div>
 
-        {/* Modos DÍA / SEMANA con Time Blocking */}
         {mode !== 'month' ? (
-          <div className="calendar-time-wrap">
-            {/* Encabezados de días */}
+          <div className="calendar-time-wrap" ref={timeWrapRef}>
             <div className="calendar-days-header" style={{ gridTemplateColumns: gridTemplateCols }}>
               <div />
               {visibleDays.map((dStr) => {
                 const dObj = parseLocalDate(dStr);
-                const wd = WEEKDAYS_SHORT_ES[dObj.getDay()].toUpperCase();
+                const wd = WEEKDAYS_SHORT_ES[dObj.getDay()];
+                const label = wd.charAt(0).toUpperCase() + wd.slice(1);
                 return (
                   <div
                     key={dStr}
                     className={`calendar-day-head ${dStr === todayStr ? 'today' : ''}`}
                   >
-                    <span>{wd}</span>
+                    <span>{label}</span>
                     <span className="day-num tabular-nums">{dObj.getDate()}</span>
                   </div>
                 );
               })}
             </div>
 
-            {/* Banda Todo el día */}
             <div className="calendar-allday-row" style={{ gridTemplateColumns: gridTemplateCols }}>
               <div className="calendar-allday-label">Todo el día</div>
               {visibleDays.map((dStr) => {
@@ -289,21 +614,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 return (
                   <div
                     key={dStr}
-                    className={`calendar-allday-cell ${dragHighlight === key ? 'drop-target-active' : ''}`}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragHighlight(key);
-                    }}
-                    onDragLeave={() => setDragHighlight((c) => (c === key ? null : c))}
-                    onDrop={(e) => handleDropOnSlot(e, dStr, null)}
+                    data-cal-drop={key}
+                    className={`calendar-allday-cell ${
+                      dragState?.active && dragState.targetSlot === key ? 'drop-target-active' : ''
+                    }`}
                   >
                     {allDay.map((t) => (
                       <div
                         key={t.id}
                         className="allday-pill"
-                        draggable
-                        onDragStart={(e) => e.dataTransfer.setData('text/task-id', t.id)}
-                        onClick={() => setSelectedTaskId(t.id)}
+                        onPointerDown={(e) => startCalDrag(e, t)}
+                        onClick={() => {
+                          if (suppressClickRef.current) return;
+                          setSelectedTaskId(t.id);
+                        }}
                         style={{
                           borderLeftWidth: 3,
                           borderLeftColor: PRIORITY_META[t.priority].color,
@@ -320,7 +644,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               })}
             </div>
 
-            {/* Grilla horaria */}
             <div className="calendar-grid-body" style={{ gridTemplateColumns: gridTemplateCols }}>
               <div
                 className="calendar-hours-gutter"
@@ -339,7 +662,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
               {visibleDays.map((dStr) => {
                 const timed = visibleTasks.filter((t) => t.dueDate === dStr && Boolean(t.dueTime));
-                const laidOut = layoutDayEvents(timed);
+                const laidOut = layoutDayEvents(timed, resizePreview);
                 return (
                   <div
                     key={dStr}
@@ -348,18 +671,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   >
                     {HOURS.map((h) => {
                       const timeStr = minutesToTime(h * 60);
-                      const slotKey = `${dStr}:${timeStr}`;
+                      const slotKey = `slot:|${dStr}|${timeStr}`;
                       return (
                         <div
                           key={h}
-                          className={`calendar-hour-slot ${dragHighlight === slotKey ? 'drop-target-active' : ''}`}
+                          data-cal-drop={slotKey}
+                          className={`calendar-hour-slot ${
+                            dragState?.active && dragState.targetSlot === slotKey
+                              ? 'drop-target-active'
+                              : ''
+                          }`}
                           style={{ height: HOUR_HEIGHT }}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            setDragHighlight(slotKey);
-                          }}
-                          onDragLeave={() => setDragHighlight((c) => (c === slotKey ? null : c))}
-                          onDrop={(e) => handleDropOnSlot(e, dStr, timeStr)}
                           onClick={() =>
                             openQuickAdd({
                               dueDate: dStr,
@@ -368,7 +690,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               projectId: projectIdDefault,
                             })
                           }
-                          title={`Clic para crear tarea el ${dStr} a las ${timeStr}`}
+                          title={`Crear tarea el ${dStr} a las ${timeStr}`}
                         />
                       );
                     })}
@@ -380,17 +702,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     {laidOut.map((ev) => {
                       const widthPct = 100 / ev.totalCols;
                       const leftPct = ev.colIndex * widthPct;
+                      const displayDur =
+                        resizePreview && resizePreview.taskId === ev.task.id
+                          ? resizePreview.durationMinutes
+                          : ev.task.durationMinutes ?? 45;
                       return (
                         <div
                           key={ev.task.id}
                           className="cal-event-block"
-                          draggable
-                          onDragStart={(e) => {
-                            e.stopPropagation();
-                            e.dataTransfer.setData('text/task-id', ev.task.id);
-                          }}
+                          onPointerDown={(e) => startCalDrag(e, ev.task)}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (suppressClickRef.current) return;
                             setSelectedTaskId(ev.task.id);
                           }}
                           style={{
@@ -402,21 +725,39 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             borderLeftColor: PRIORITY_META[ev.task.priority].color,
                           }}
                         >
-                          <div
-                            className="cal-event-title"
-                            style={{
-                              textDecoration: ev.task.completed ? 'line-through' : 'none',
-                            }}
-                          >
-                            {ev.task.title}
+                          <div className="cal-event-row">
+                            <button
+                              type="button"
+                              className={`task-checkbox p${ev.task.priority} ${
+                                ev.task.completed ? 'checked' : ''
+                              }`}
+                              style={{ width: 15, height: 15, marginTop: 0, flexShrink: 0 }}
+                              aria-label={ev.task.completed ? 'Marcar pendiente' : `Completar ${ev.task.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleCompleteTask(ev.task.id);
+                              }}
+                            >
+                              <Check size={10} strokeWidth={3} className="check-icon" />
+                            </button>
+                            <div
+                              className="cal-event-title"
+                              style={{
+                                textDecoration: ev.task.completed ? 'line-through' : 'none',
+                              }}
+                            >
+                              {ev.task.title}
+                            </div>
                           </div>
-                          <div className="cal-event-time">
-                            {ev.task.dueTime} · {formatDuration(ev.task.durationMinutes ?? 45)}
-                          </div>
+                          {ev.height >= 40 && (
+                            <div className="cal-event-time">
+                              {ev.task.dueTime} · {formatDuration(displayDur)}
+                            </div>
+                          )}
                           <div
                             className="cal-resize-handle"
                             title="Arrastra para ajustar duración"
-                            onMouseDown={(e) => startResizeDuration(e, ev.task)}
+                            onPointerDown={(e) => startResizeDuration(e, ev.task)}
                           />
                         </div>
                       );
@@ -427,7 +768,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
           </div>
         ) : (
-          /* Modo MES */
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
             <div className="month-day-header-row">
               {['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map((d) => (
@@ -445,49 +785,58 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 return (
                   <div
                     key={dStr}
+                    data-cal-drop={key}
                     className={`month-cell ${otherMonth ? 'other-month' : ''} ${
                       dStr === todayStr ? 'today' : ''
-                    } ${dragHighlight === key ? 'drop-target-active' : ''}`}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragHighlight(key);
-                    }}
-                    onDragLeave={() => setDragHighlight((c) => (c === key ? null : c))}
-                    onDrop={(e) => handleDropOnSlot(e, dStr, null)}
+                    } ${
+                      dragState?.active && dragState.targetSlot === key ? 'drop-target-active' : ''
+                    }`}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span className="month-cell-num tabular-nums">{dObj.getDate()}</span>
                       <button
                         type="button"
                         className="icon-btn sm"
-                        style={{ width: 18, height: 18, opacity: 0.55 }}
-                        title="Añadir tarea este día"
+                        style={{ width: 22, height: 22, opacity: 0.7 }}
+                        aria-label={`Añadir tarea el ${dStr}`}
                         onClick={() => openQuickAdd({ dueDate: dStr, projectId: projectIdDefault })}
                       >
-                        <Plus size={12} />
+                        <Plus size={13} />
                       </button>
                     </div>
-                    {dayTasks.slice(0, 4).map((t) => (
+                    {dayTasks.slice(0, 3).map((t) => (
                       <div
                         key={t.id}
                         className="allday-pill"
-                        draggable
-                        onDragStart={(e) => e.dataTransfer.setData('text/task-id', t.id)}
-                        onClick={() => setSelectedTaskId(t.id)}
+                        onPointerDown={(e) => startCalDrag(e, t)}
+                        onClick={() => {
+                          if (suppressClickRef.current) return;
+                          setSelectedTaskId(t.id);
+                        }}
                         style={{
                           borderLeftWidth: 3,
                           borderLeftColor: PRIORITY_META[t.priority].color,
-                          fontSize: 11,
+                          textDecoration: t.completed ? 'line-through' : 'none',
                         }}
                       >
                         {t.dueTime ? `${t.dueTime} ` : ''}
                         {t.title}
                       </div>
                     ))}
-                    {dayTasks.length > 4 && (
-                      <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                        +{dayTasks.length - 4} más
-                      </span>
+                    {dayTasks.length > 3 && (
+                      <button
+                        type="button"
+                        style={{
+                          textAlign: 'left',
+                          fontSize: 'var(--text-sm)',
+                          fontWeight: 600,
+                          color: 'var(--accent-text)',
+                          padding: '1px 4px',
+                        }}
+                        onClick={() => setMonthExpandedDate(dStr)}
+                      >
+                        +{dayTasks.length - 3} más
+                      </button>
                     )}
                   </div>
                 );
@@ -497,82 +846,135 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         )}
       </div>
 
-      {/* Panel lateral Planificar / Sin fecha */}
-      {planOpen && (
+      {/* Panel lateral Planificar (escritorio) */}
+      {!isMobile && planOpen && (
         <aside className="plan-sidebar" aria-label="Panel Planificar">
           <div className="plan-sidebar-head">
             <span>Planificar</span>
-            <span className="section-count">{overdueForPlan.length + unscheduledForPlan.length}</span>
+            <span className="section-count tabular-nums">
+              {overdueForPlan.length + unscheduledForPlan.length}
+            </span>
           </div>
-          <div className="plan-sidebar-body">
-            <div>
-              <div className="plan-group-title" style={{ color: 'var(--date-overdue)' }}>
-                <span>Vencidas</span>
-                <span>{overdueForPlan.length}</span>
-              </div>
-              {overdueForPlan.length === 0 ? (
-                <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
-                  Sin tareas vencidas.
-                </p>
-              ) : (
-                overdueForPlan.map((t) => (
-                  <div
-                    key={t.id}
-                    className="plan-card"
-                    draggable
-                    onDragStart={(e) => e.dataTransfer.setData('text/task-id', t.id)}
-                    onClick={() => setSelectedTaskId(t.id)}
-                    style={{ borderLeft: `3px solid ${PRIORITY_META[t.priority].color}` }}
-                  >
-                    <div style={{ fontWeight: 500 }}>{t.title}</div>
-                    <div style={{ fontSize: 11, color: 'var(--date-overdue)', marginTop: 2 }}>
-                      {t.dueDate}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div
-              className={dragHighlight === 'unscheduled' ? 'drop-target-active' : ''}
-              style={{ borderRadius: 8, padding: 4, flex: 1 }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragHighlight('unscheduled');
-              }}
-              onDragLeave={() => setDragHighlight((c) => (c === 'unscheduled' ? null : c))}
-              onDrop={handleDropOnUnscheduled}
-            >
-              <div className="plan-group-title">
-                <span>Sin fecha (arrastra aquí para quitar)</span>
-                <span>{unscheduledForPlan.length}</span>
-              </div>
-              {unscheduledForPlan.length === 0 ? (
-                <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
-                  Todas tus tareas tienen fecha. Suelta una tarea aquí para limpiarla.
-                </p>
-              ) : (
-                unscheduledForPlan.map((t) => (
-                  <div
-                    key={t.id}
-                    className="plan-card"
-                    draggable
-                    onDragStart={(e) => e.dataTransfer.setData('text/task-id', t.id)}
-                    onClick={() => setSelectedTaskId(t.id)}
-                    style={{ borderLeft: `3px solid ${PRIORITY_META[t.priority].color}` }}
-                  >
-                    <div style={{ fontWeight: 500 }}>{t.title}</div>
-                    {t.durationMinutes && (
-                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <Clock size={10} /> {formatDuration(t.durationMinutes)}
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          {planPanelBody}
         </aside>
+      )}
+
+      {/* Bottom Sheet físico móvil (Planificar) */}
+      <AnimatePresence>
+        {isMobile && mobileSheetOpen && (
+          <>
+            <motion.div
+              className="bottom-sheet-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              onClick={() => setMobileSheetOpen(false)}
+            />
+            <motion.div
+              className="bottom-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Planificar tareas"
+              initial={{ y: '100%' }}
+              animate={{ y: sheetY }}
+              exit={{ y: '100%' }}
+              transition={sheetDragStartRef.current !== null ? { duration: 0 } : SPRING_SHEET}
+            >
+              <div
+                onPointerDown={onSheetPointerDown}
+                onPointerMove={onSheetPointerMove}
+                onPointerUp={onSheetPointerUp}
+                onPointerCancel={onSheetPointerUp}
+                style={{ cursor: 'grab' }}
+              >
+                <div className="bottom-sheet-grabber" />
+                <div className="plan-sidebar-head">
+                  <span>Planificar</span>
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    aria-label="Cerrar panel"
+                    onClick={() => setMobileSheetOpen(false)}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+              {planPanelBody}
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Modal para "+N más" en vista Mes */}
+      <AnimatePresence>
+        {monthExpandedDate && (
+          <motion.div
+            className="modal-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setMonthExpandedDate(null)}
+          >
+            <motion.div
+              className="modal-card sm"
+              role="dialog"
+              aria-modal="true"
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={SPRING_UI}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="modal-header">
+                <h2 className="modal-title">{formatLongDateES(monthExpandedDate)}</h2>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-label="Cerrar"
+                  onClick={() => setMonthExpandedDate(null)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="modal-body">
+                {monthExpandedTasks.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="nav-item"
+                    onClick={() => {
+                      setMonthExpandedDate(null);
+                      setSelectedTaskId(t.id);
+                    }}
+                  >
+                    <span className="nav-item-left">
+                      <span
+                        className="project-dot"
+                        style={{ background: PRIORITY_META[t.priority].color }}
+                      />
+                      <span className="nav-item-label">{t.title}</span>
+                    </span>
+                    {t.dueTime && <span className="nav-count">{t.dueTime}</span>}
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {dragState?.active && (
+        <div
+          className="drag-ghost"
+          style={{
+            left: dragState.curX + 10,
+            top: dragState.curY - 14,
+          }}
+        >
+          {dragState.task.title}
+        </div>
       )}
     </div>
   );

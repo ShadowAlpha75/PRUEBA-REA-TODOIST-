@@ -1,62 +1,125 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Bell,
   Calendar,
-  Clock,
   Flag,
   Folder,
+  Hash,
   Link2,
-  Repeat,
+  Plus,
   Tag,
-  Target,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { parseQuickAddInput } from '../lib/nlpParser';
-import { formatDuration, generateId } from '../lib/dateUtils';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { formatDuration, generateId, getTodayStr } from '../lib/dateUtils';
+import { parseQuickAddInput, stripAccents } from '../lib/nlpParser';
+import { SPRING_UI } from '../lib/physics';
 import { parseGoogleDriveUrl } from '../services/googleDrive';
-import { PRIORITY_META, Priority, RecurrenceRule } from '../types/models';
+import { PRIORITY_META } from '../types/models';
+import type { Priority, RecurrenceRule } from '../types/models';
+import { DurationPicker } from './DurationPicker';
+import { RecurrencePicker } from './RecurrencePicker';
+
+interface AutocompleteCandidate {
+  id: string;
+  trigger: '#' | '/' | '@';
+  label: string;
+  color?: string;
+  isNew?: boolean;
+  startIndex: number;
+  endIndex: number;
+}
 
 export const QuickAddModal: React.FC = () => {
-  const { data, quickAddOpen, quickAddDefaults, closeQuickAdd, addTask, pushToast } = useApp();
+  const {
+    data,
+    quickAddOpen,
+    quickAddDefaults,
+    closeQuickAdd,
+    addTask,
+    addLabel,
+    pushToast,
+    pushEscapeHandler,
+  } = useApp();
+
+  const cardRef = useRef<HTMLFormElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
 
   const [input, setInput] = useState('');
+  const [cursorPos, setCursorPos] = useState(0);
   const [description, setDescription] = useState('');
   const [escapedIds, setEscapedIds] = useState<Set<string>>(new Set());
 
-  // Overrides manuales desde los selectores visuales
+  // Overrides manuales (si no son null, prevalecen sobre el texto NLP y auto-escapan su token)
   const [manualProjectId, setManualProjectId] = useState<string>('inbox');
+  const [projectOverridden, setProjectOverridden] = useState(false);
   const [manualSectionId, setManualSectionId] = useState<string | null>(null);
+  const [sectionOverridden, setSectionOverridden] = useState(false);
   const [manualPriority, setManualPriority] = useState<Priority | null>(null);
   const [manualDate, setManualDate] = useState<string | null>(null);
+  const [dateOverridden, setDateOverridden] = useState(false);
   const [manualTime, setManualTime] = useState<string | null>(null);
+  const [timeOverridden, setTimeOverridden] = useState(false);
   const [manualDuration, setManualDuration] = useState<number | null>(null);
+  const [durationOverridden, setDurationOverridden] = useState(false);
   const [manualDeadline, setManualDeadline] = useState<string | null>(null);
+  const [deadlineOverridden, setDeadlineOverridden] = useState(false);
   const [manualRecurrence, setManualRecurrence] = useState<RecurrenceRule | null>(null);
+  const [recurrenceOverridden, setRecurrenceOverridden] = useState(false);
   const [manualLabelIds, setManualLabelIds] = useState<string[]>([]);
   const [reminderTime, setReminderTime] = useState<string>('');
   const [driveLinkInput, setDriveLinkInput] = useState<string>('');
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [activeAcIdx, setActiveAcIdx] = useState(0);
   const [openPicker, setOpenPicker] = useState<
     null | 'date' | 'priority' | 'labels' | 'reminder' | 'drive'
   >(null);
 
+  useFocusTrap(cardRef, quickAddOpen);
+
   useEffect(() => {
-    if (!quickAddOpen) return;
+    if (!quickAddOpen) return undefined;
+    return pushEscapeHandler(() => {
+      if (openPicker) {
+        setOpenPicker(null);
+      } else {
+        closeQuickAdd();
+      }
+    });
+  }, [quickAddOpen, openPicker, closeQuickAdd, pushEscapeHandler]);
+
+  const resetForm = (keepDefaults: boolean) => {
     setInput('');
+    setCursorPos(0);
     setDescription('');
     setEscapedIds(new Set());
-    setManualProjectId(quickAddDefaults?.projectId ?? 'inbox');
-    setManualSectionId(quickAddDefaults?.sectionId ?? null);
-    setManualPriority(quickAddDefaults?.priority ?? null);
-    setManualDate(quickAddDefaults?.dueDate ?? null);
-    setManualTime(quickAddDefaults?.dueTime ?? null);
-    setManualDuration(quickAddDefaults?.durationMinutes ?? null);
-    setManualDeadline(quickAddDefaults?.deadline ?? null);
-    setManualRecurrence(quickAddDefaults?.recurrence ?? null);
-    setManualLabelIds(quickAddDefaults?.labelIds ?? []);
+    setManualProjectId(keepDefaults ? quickAddDefaults?.projectId ?? 'inbox' : manualProjectId);
+    setProjectOverridden(false);
+    setManualSectionId(keepDefaults ? quickAddDefaults?.sectionId ?? null : manualSectionId);
+    setSectionOverridden(false);
+    setManualPriority(keepDefaults ? quickAddDefaults?.priority ?? null : null);
+    setManualDate(keepDefaults ? quickAddDefaults?.dueDate ?? null : null);
+    setDateOverridden(false);
+    setManualTime(keepDefaults ? quickAddDefaults?.dueTime ?? null : null);
+    setTimeOverridden(false);
+    setManualDuration(keepDefaults ? quickAddDefaults?.durationMinutes ?? null : null);
+    setDurationOverridden(false);
+    setManualDeadline(keepDefaults ? quickAddDefaults?.deadline ?? null : null);
+    setDeadlineOverridden(false);
+    setManualRecurrence(keepDefaults ? quickAddDefaults?.recurrence ?? null : null);
+    setRecurrenceOverridden(false);
+    setManualLabelIds(keepDefaults ? quickAddDefaults?.labelIds ?? [] : []);
     setReminderTime('');
     setDriveLinkInput('');
+    setDriveError(null);
     setOpenPicker(null);
+  };
+
+  useEffect(() => {
+    if (!quickAddOpen) return;
+    resetForm(true);
   }, [quickAddOpen, quickAddDefaults]);
 
   const parsed = useMemo(
@@ -69,17 +132,129 @@ export const QuickAddModal: React.FC = () => {
     [input, data.projects, data.sections, data.labels, escapedIds]
   );
 
-  if (!quickAddOpen) return null;
+  const autoEscapeKind = (kind: string) => {
+    const matching = parsed.tokens.filter((t) => t.kind === kind).map((t) => t.id);
+    if (matching.length === 0) return;
+    setEscapedIds((prev) => {
+      const next = new Set(prev);
+      matching.forEach((id) => next.add(id));
+      return next;
+    });
+  };
 
-  const effectiveProjectId = parsed.projectId ?? manualProjectId ?? 'inbox';
-  const effectiveSectionId = parsed.sectionId ?? manualSectionId;
-  const effectivePriority: Priority = parsed.priority ?? manualPriority ?? 4;
-  const effectiveDate = parsed.dueDate ?? manualDate;
-  const effectiveTime = parsed.dueTime ?? manualTime;
-  const effectiveDuration = parsed.durationMinutes ?? manualDuration;
-  const effectiveDeadline = parsed.deadline ?? manualDeadline;
-  const effectiveRecurrence = parsed.recurrence ?? manualRecurrence;
+  const effectiveProjectId = projectOverridden
+    ? manualProjectId
+    : parsed.projectId ?? manualProjectId ?? 'inbox';
+  const effectiveSectionId = sectionOverridden
+    ? manualSectionId
+    : parsed.sectionId ?? manualSectionId;
+  const effectivePriority: Priority = manualPriority ?? parsed.priority ?? 4;
+  const effectiveDate = dateOverridden ? manualDate : parsed.dueDate ?? manualDate;
+  const effectiveTime = timeOverridden ? manualTime : parsed.dueTime ?? manualTime;
+  const effectiveDuration = durationOverridden
+    ? manualDuration
+    : parsed.durationMinutes ?? manualDuration;
+  const effectiveDeadline = deadlineOverridden
+    ? manualDeadline
+    : parsed.deadline ?? manualDeadline;
+  const effectiveRecurrence = recurrenceOverridden
+    ? manualRecurrence
+    : parsed.recurrence ?? manualRecurrence;
   const effectiveLabelIds = Array.from(new Set([...manualLabelIds, ...parsed.labelIds]));
+
+  // Autocompletado en vivo para #, / y @ (admite espacios)
+  const autocomplete = useMemo<AutocompleteCandidate[]>(() => {
+    if (!quickAddOpen) return [];
+    const before = input.slice(0, cursorPos);
+    const match = before.match(/(?:^|\s)([#/@])([^#/@]{0,30})$/);
+    if (!match) return [];
+    const trigger = match[1] as '#' | '/' | '@';
+    const rawTerm = match[2];
+    const term = stripAccents(rawTerm).toLowerCase().trim();
+    const startIndex = before.length - rawTerm.length - 1;
+    const endIndex = cursorPos;
+
+    if (trigger === '#') {
+      return data.projects
+        .filter((p) => !p.archived && (!term || stripAccents(p.name).toLowerCase().includes(term)))
+        .slice(0, 6)
+        .map((p) => ({
+          id: p.id,
+          trigger,
+          label: p.name,
+          color: p.color,
+          startIndex,
+          endIndex,
+        }));
+    }
+    if (trigger === '/') {
+      const targetProj = effectiveProjectId;
+      return data.sections
+        .filter(
+          (s) =>
+            s.projectId === targetProj &&
+            (!term || stripAccents(s.name).toLowerCase().includes(term))
+        )
+        .slice(0, 6)
+        .map((s) => ({
+          id: s.id,
+          trigger,
+          label: s.name,
+          startIndex,
+          endIndex,
+        }));
+    }
+    const existing = data.labels
+      .filter((l) => !term || stripAccents(l.name).toLowerCase().includes(term))
+      .slice(0, 6)
+      .map((l) => ({
+        id: l.id,
+        trigger,
+        label: l.name,
+        color: l.color,
+        startIndex,
+        endIndex,
+      }));
+    const exactMatch =
+      term.length > 0 &&
+      data.labels.some((l) => stripAccents(l.name).toLowerCase() === term);
+    if (term.length > 0 && !exactMatch) {
+      existing.push({
+        id: `__new__${rawTerm.trim()}`,
+        trigger: '@',
+        label: rawTerm.trim(),
+        isNew: true,
+        startIndex,
+        endIndex,
+      });
+    }
+    return existing;
+  }, [quickAddOpen, input, cursorPos, data.projects, data.sections, data.labels, effectiveProjectId]);
+
+  useEffect(() => {
+    setActiveAcIdx(0);
+  }, [autocomplete.length, input]);
+
+  const applyAutocomplete = (item: AutocompleteCandidate) => {
+    let chosenLabel = item.label;
+    if (item.trigger === '@' && item.isNew) {
+      const created = addLabel(item.label, '#1d4ed8');
+      chosenLabel = created.name;
+    }
+    const before = input.slice(0, item.startIndex);
+    const after = input.slice(item.endIndex);
+    const inserted = `${item.trigger}${chosenLabel} `;
+    const nextVal = `${before}${inserted}${after.replace(/^\s+/, '')}`;
+    setInput(nextVal);
+    const nextPos = before.length + inserted.length;
+    setCursorPos(nextPos);
+    window.requestAnimationFrame(() => {
+      if (titleInputRef.current) {
+        titleInputRef.current.focus();
+        titleInputRef.current.setSelectionRange(nextPos, nextPos);
+      }
+    });
+  };
 
   const projectSections = data.sections
     .filter((s) => s.projectId === effectiveProjectId)
@@ -94,23 +269,38 @@ export const QuickAddModal: React.FC = () => {
     });
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitTask = (keepOpen: boolean) => {
     const title = parsed.cleanTitle || input.trim();
     if (!title) return;
 
-    const reminders =
-      reminderTime && effectiveDate
-        ? [{ id: generateId('rem'), date: effectiveDate, time: reminderTime }]
-        : [];
-    const attachments = driveLinkInput.trim()
-      ? [
-          {
-            id: generateId('att'),
-            ...parseGoogleDriveUrl(driveLinkInput),
-            addedAt: new Date().toISOString(),
-          },
-        ]
+    let attachments: Array<{
+      id: string;
+      name: string;
+      url: string;
+      kind: 'doc' | 'sheet' | 'slide' | 'form' | 'pdf' | 'folder' | 'file';
+      driveFileId?: string;
+      addedAt: string;
+    }> = [];
+
+    if (driveLinkInput.trim()) {
+      const parsedDrive = parseGoogleDriveUrl(driveLinkInput);
+      if (!parsedDrive) {
+        setDriveError('Introduce un enlace http o https válido.');
+        setOpenPicker('drive');
+        return;
+      }
+      attachments = [
+        {
+          id: generateId('att'),
+          ...parsedDrive,
+          addedAt: new Date().toISOString(),
+        },
+      ];
+    }
+
+    const finalDate = reminderTime && !effectiveDate ? getTodayStr() : effectiveDate;
+    const reminders = reminderTime
+      ? [{ id: generateId('rem'), date: finalDate ?? getTodayStr(), time: reminderTime }]
       : [];
 
     addTask({
@@ -120,7 +310,7 @@ export const QuickAddModal: React.FC = () => {
       sectionId: effectiveSectionId,
       parentId: quickAddDefaults?.parentId ?? null,
       priority: effectivePriority,
-      dueDate: effectiveDate,
+      dueDate: finalDate,
       dueTime: effectiveTime,
       durationMinutes: effectiveDuration,
       recurrence: effectiveRecurrence,
@@ -133,353 +323,500 @@ export const QuickAddModal: React.FC = () => {
 
     const proj = data.projects.find((p) => p.id === effectiveProjectId);
     pushToast(`Tarea añadida a ${proj?.name ?? 'Buzón'}`);
-    closeQuickAdd();
+
+    if (keepOpen) {
+      resetForm(false);
+      window.requestAnimationFrame(() => titleInputRef.current?.focus());
+    } else {
+      closeQuickAdd();
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitTask(false);
+  };
+
+  const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (autocomplete.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveAcIdx((i) => (i + 1) % autocomplete.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveAcIdx((i) => (i - 1 + autocomplete.length) % autocomplete.length);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        applyAutocomplete(autocomplete[activeAcIdx]);
+        return;
+      }
+    }
+    if (e.key === 'Enter' && e.shiftKey) {
+      e.preventDefault();
+      submitTask(true);
+    }
   };
 
   return (
-    <div
-      className="modal-overlay top-aligned"
-      onClick={closeQuickAdd}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Añadir tarea rápida"
-    >
-      <form
-        className="modal-card"
-        style={{ maxWidth: 600 }}
-        onSubmit={handleSubmit}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-body" style={{ paddingBottom: 12 }}>
-          <div className="quick-add-input-wrap">
-            <input
-              id="quick-add-title-input"
-              autoFocus
-              className="quick-add-title-input"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder='Ej. Preparar entrega mañana a las 10:00 durante 1h cada lunes p1 #Trabajo @urgente {31 dic}'
-            />
-          </div>
-
-          <textarea
-            className="quick-add-desc-input"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Descripción o notas adicionales..."
-          />
-
-          {/* Chips NLP interactivos (clic para escapar y dejar texto literal) */}
-          {parsed.tokens.length > 0 && (
-            <div className="nlp-chips-bar" aria-label="Atributos detectados">
-              {parsed.tokens.map((tok) => {
-                const escaped = escapedIds.has(tok.id);
-                return (
-                  <button
-                    key={tok.id}
-                    type="button"
-                    className={`nlp-token-chip ${escaped ? 'escaped' : ''}`}
-                    onClick={() => toggleEscapeToken(tok.id)}
-                    title={
-                      escaped
-                        ? 'Clic para volver a reconocer este atributo'
-                        : 'Clic para dejarlo como texto literal en el título'
-                    }
-                  >
-                    <span>{tok.displayLabel}</span>
-                    {!escaped && <X size={11} />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Barra de selectores rápidos */}
-          <div className="quick-add-toolbar">
-            <button
-              type="button"
-              className={`qa-pill ${effectiveDate ? 'active' : ''}`}
-              onClick={() => setOpenPicker((p) => (p === 'date' ? null : 'date'))}
-            >
-              <Calendar size={13} />
-              {effectiveDate
-                ? `${effectiveDate}${effectiveTime ? ` ${effectiveTime}` : ''}`
-                : 'Fecha'}
-            </button>
-
-            <button
-              type="button"
-              className={`qa-pill ${effectivePriority < 4 ? 'active' : ''}`}
-              onClick={() => setOpenPicker((p) => (p === 'priority' ? null : 'priority'))}
-              style={
-                effectivePriority < 4
-                  ? {
-                      borderColor: PRIORITY_META[effectivePriority].color,
-                      color: PRIORITY_META[effectivePriority].color,
-                      background: PRIORITY_META[effectivePriority].bg,
-                    }
-                  : undefined
-              }
-            >
-              <Flag size={13} />
-              {PRIORITY_META[effectivePriority].short}
-            </button>
-
-            <button
-              type="button"
-              className={`qa-pill ${effectiveLabelIds.length > 0 ? 'active' : ''}`}
-              onClick={() => setOpenPicker((p) => (p === 'labels' ? null : 'labels'))}
-            >
-              <Tag size={13} />
-              {effectiveLabelIds.length > 0 ? `${effectiveLabelIds.length} etiqueta(s)` : 'Etiquetas'}
-            </button>
-
-            <button
-              type="button"
-              className={`qa-pill ${reminderTime ? 'active' : ''}`}
-              onClick={() => setOpenPicker((p) => (p === 'reminder' ? null : 'reminder'))}
-            >
-              <Bell size={13} />
-              {reminderTime ? `Aviso ${reminderTime}` : 'Recordatorio'}
-            </button>
-
-            <button
-              type="button"
-              className={`qa-pill ${driveLinkInput.trim() ? 'active' : ''}`}
-              onClick={() => setOpenPicker((p) => (p === 'drive' ? null : 'drive'))}
-            >
-              <Link2 size={13} />
-              {driveLinkInput.trim() ? 'Drive adjunto' : 'Drive'}
-            </button>
-
-            {effectiveDuration && (
-              <span className="chip info">
-                <Clock size={11} /> {formatDuration(effectiveDuration)}
-              </span>
-            )}
-            {effectiveRecurrence && (
-              <span className="chip success">
-                <Repeat size={11} /> {effectiveRecurrence.label}
-              </span>
-            )}
-            {effectiveDeadline && (
-              <span className="chip warning">
-                <Target size={11} /> Plazo {effectiveDeadline}
-              </span>
-            )}
-          </div>
-
-          {/* Subpaneles de selectores */}
-          {openPicker === 'date' && (
-            <div
-              className="panel-card"
-              style={{ marginTop: 10, padding: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}
-            >
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label>Fecha</label>
+    <AnimatePresence>
+      {quickAddOpen && (
+        <motion.div
+          className="modal-overlay top-aligned"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={closeQuickAdd}
+        >
+          <motion.form
+            ref={cardRef}
+            className="modal-card"
+            style={{ maxWidth: 620 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Añadir tarea rápida"
+            initial={{ opacity: 0, scale: 0.96, y: -8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: -6 }}
+            transition={SPRING_UI}
+            onSubmit={handleSubmit}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-body" style={{ paddingBottom: 14 }}>
+              <div className="quick-add-input-wrap">
                 <input
-                  type="date"
-                  className="input"
-                  value={effectiveDate ?? ''}
-                  onChange={(e) => setManualDate(e.target.value || null)}
-                />
-              </div>
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label>Hora</label>
-                <input
-                  type="time"
-                  className="input"
-                  value={effectiveTime ?? ''}
-                  onChange={(e) => setManualTime(e.target.value || null)}
-                />
-              </div>
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label>Duración (min)</label>
-                <select
-                  className="select"
-                  value={effectiveDuration ?? ''}
-                  onChange={(e) => setManualDuration(e.target.value ? Number(e.target.value) : null)}
-                >
-                  <option value="">Sin duración</option>
-                  <option value="15">15 min</option>
-                  <option value="30">30 min</option>
-                  <option value="45">45 min</option>
-                  <option value="60">1 hora</option>
-                  <option value="90">1h 30m</option>
-                  <option value="120">2 horas</option>
-                </select>
-              </div>
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label>Plazo límite</label>
-                <input
-                  type="date"
-                  className="input"
-                  value={effectiveDeadline ?? ''}
-                  onChange={(e) => setManualDeadline(e.target.value || null)}
-                />
-              </div>
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label>Recurrencia</label>
-                <select
-                  className="select"
-                  value={effectiveRecurrence?.frequency ?? ''}
+                  ref={titleInputRef}
+                  id="quick-add-title-input"
+                  data-autofocus
+                  className="quick-add-title-input"
+                  value={input}
                   onChange={(e) => {
-                    const f = e.target.value;
-                    if (!f) setManualRecurrence(null);
-                    else if (f === 'daily')
-                      setManualRecurrence({ frequency: 'daily', interval: 1, label: 'cada día' });
-                    else if (f === 'workdays')
-                      setManualRecurrence({ frequency: 'workdays', interval: 1, label: 'cada día laboral' });
-                    else if (f === 'weekly')
-                      setManualRecurrence({ frequency: 'weekly', interval: 1, label: 'cada semana' });
-                    else if (f === 'monthly')
-                      setManualRecurrence({ frequency: 'monthly', interval: 1, label: 'cada mes' });
+                    setInput(e.target.value);
+                    setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                  }}
+                  onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
+                  onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
+                  onKeyDown={handleTitleKeyDown}
+                  placeholder="Ej. Enviar propuesta mañana a las 3 de la tarde p1 #Trabajo @urgente"
+                  autoComplete="off"
+                />
+                {autocomplete.length > 0 && (
+                  <div className="autocomplete-popover" role="listbox" aria-label="Sugerencias">
+                    {autocomplete.map((item, idx) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === activeAcIdx}
+                        className={`autocomplete-item ${idx === activeAcIdx ? 'active' : ''}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyAutocomplete(item);
+                        }}
+                      >
+                        {item.trigger === '#' && (
+                          <Hash size={14} color={item.color ?? 'var(--text-secondary)'} />
+                        )}
+                        {item.trigger === '@' &&
+                          (item.isNew ? (
+                            <Plus size={14} color="var(--accent)" />
+                          ) : (
+                            <Tag size={14} color={item.color ?? 'var(--text-secondary)'} />
+                          ))}
+                        {item.trigger === '/' && <Folder size={14} color="var(--text-secondary)" />}
+                        <span>
+                          {item.isNew ? `Crear etiqueta "@${item.label}"` : item.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <textarea
+                className="quick-add-desc-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Descripción o notas adicionales..."
+              />
+
+              {parsed.tokens.length > 0 && (
+                <div className="nlp-chips-bar" aria-label="Atributos detectados">
+                  {parsed.tokens.map((tok) => {
+                    const escaped = escapedIds.has(tok.id);
+                    return (
+                      <button
+                        key={tok.id}
+                        type="button"
+                        className={`nlp-token-chip ${escaped ? 'escaped' : ''}`}
+                        onClick={() => toggleEscapeToken(tok.id)}
+                        title={
+                          escaped
+                            ? 'Clic para volver a reconocer este atributo'
+                            : 'Clic para dejarlo como texto literal'
+                        }
+                      >
+                        <span>{tok.displayLabel}</span>
+                        {!escaped && <X size={12} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="quick-add-toolbar">
+                <button
+                  type="button"
+                  className={`qa-pill ${effectiveDate || effectiveDuration || effectiveRecurrence ? 'active' : ''}`}
+                  onClick={() => setOpenPicker((p) => (p === 'date' ? null : 'date'))}
+                >
+                  <Calendar size={14} aria-hidden="true" />
+                  {effectiveDate
+                    ? `${effectiveDate}${effectiveTime ? ` ${effectiveTime}` : ''}`
+                    : 'Fecha'}
+                  {effectiveDuration ? ` · ${formatDuration(effectiveDuration)}` : ''}
+                </button>
+
+                <button
+                  type="button"
+                  className={`qa-pill ${effectivePriority < 4 ? 'active' : ''}`}
+                  onClick={() => setOpenPicker((p) => (p === 'priority' ? null : 'priority'))}
+                  style={
+                    effectivePriority < 4
+                      ? {
+                          borderColor: PRIORITY_META[effectivePriority].color,
+                          color: PRIORITY_META[effectivePriority].color,
+                          background: PRIORITY_META[effectivePriority].bg,
+                        }
+                      : undefined
+                  }
+                >
+                  <Flag size={14} aria-hidden="true" />
+                  {PRIORITY_META[effectivePriority].short}
+                </button>
+
+                <button
+                  type="button"
+                  className={`qa-pill ${effectiveLabelIds.length > 0 ? 'active' : ''}`}
+                  onClick={() => setOpenPicker((p) => (p === 'labels' ? null : 'labels'))}
+                >
+                  <Tag size={14} aria-hidden="true" />
+                  {effectiveLabelIds.length > 0
+                    ? `${effectiveLabelIds.length} etiquetas`
+                    : 'Etiquetas'}
+                </button>
+
+                <button
+                  type="button"
+                  className={`qa-pill ${reminderTime ? 'active' : ''}`}
+                  onClick={() => setOpenPicker((p) => (p === 'reminder' ? null : 'reminder'))}
+                >
+                  <Bell size={14} aria-hidden="true" />
+                  {reminderTime ? `Aviso ${reminderTime}` : 'Recordatorio'}
+                </button>
+
+                <button
+                  type="button"
+                  className={`qa-pill ${driveLinkInput.trim() ? 'active' : ''}`}
+                  onClick={() => setOpenPicker((p) => (p === 'drive' ? null : 'drive'))}
+                >
+                  <Link2 size={14} aria-hidden="true" />
+                  {driveLinkInput.trim() ? 'Drive adjunto' : 'Drive'}
+                </button>
+              </div>
+
+              <AnimatePresence initial={false}>
+                {openPicker === 'date' && (
+                  <motion.div
+                    key="picker-date"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={SPRING_UI}
+                    style={{
+                      overflow: 'hidden',
+                      borderTop: '1px solid var(--border-subtle)',
+                      marginTop: 12,
+                      paddingTop: 12,
+                    }}
+                  >
+                    <div className="form-grid-2">
+                      <div className="field" style={{ marginBottom: 8 }}>
+                        <label htmlFor="qa-date">Fecha</label>
+                        <input
+                          id="qa-date"
+                          type="date"
+                          className="input"
+                          value={effectiveDate ?? ''}
+                          onChange={(e) => {
+                            setDateOverridden(true);
+                            setManualDate(e.target.value || null);
+                            autoEscapeKind('date');
+                          }}
+                        />
+                      </div>
+                      <div className="field" style={{ marginBottom: 8 }}>
+                        <label htmlFor="qa-time">Hora</label>
+                        <input
+                          id="qa-time"
+                          type="time"
+                          className="input"
+                          value={effectiveTime ?? ''}
+                          onChange={(e) => {
+                            setTimeOverridden(true);
+                            setManualTime(e.target.value || null);
+                            autoEscapeKind('time');
+                          }}
+                        />
+                      </div>
+                      <div className="field" style={{ marginBottom: 8 }}>
+                        <label htmlFor="qa-duration">Duración</label>
+                        <DurationPicker
+                          id="qa-duration"
+                          value={effectiveDuration}
+                          onChange={(mins) => {
+                            setDurationOverridden(true);
+                            setManualDuration(mins);
+                            autoEscapeKind('duration');
+                          }}
+                        />
+                      </div>
+                      <div className="field" style={{ marginBottom: 8 }}>
+                        <label htmlFor="qa-deadline">Plazo límite</label>
+                        <input
+                          id="qa-deadline"
+                          type="date"
+                          className="input"
+                          value={effectiveDeadline ?? ''}
+                          onChange={(e) => {
+                            setDeadlineOverridden(true);
+                            setManualDeadline(e.target.value || null);
+                            autoEscapeKind('deadline');
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label htmlFor="qa-recurrence">Recurrencia</label>
+                      <RecurrencePicker
+                        id="qa-recurrence"
+                        value={effectiveRecurrence}
+                        onChange={(rule) => {
+                          setRecurrenceOverridden(true);
+                          setManualRecurrence(rule);
+                          autoEscapeKind('recurrence');
+                        }}
+                      />
+                    </div>
+                  </motion.div>
+                )}
+
+                {openPicker === 'priority' && (
+                  <motion.div
+                    key="picker-priority"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={SPRING_UI}
+                    style={{ overflow: 'hidden', marginTop: 12 }}
+                  >
+                    <div className="segmented" role="group" aria-label="Seleccionar prioridad">
+                      {([1, 2, 3, 4] as Priority[]).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          className={effectivePriority === p ? 'active' : ''}
+                          style={{
+                            color: effectivePriority === p ? PRIORITY_META[p].color : undefined,
+                          }}
+                          onClick={() => {
+                            setManualPriority(p);
+                            autoEscapeKind('priority');
+                            setOpenPicker(null);
+                          }}
+                        >
+                          {PRIORITY_META[p].short}
+                        </button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+
+                {openPicker === 'labels' && (
+                  <motion.div
+                    key="picker-labels"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={SPRING_UI}
+                    style={{ overflow: 'hidden', marginTop: 12 }}
+                  >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {data.labels.map((l) => {
+                        const selected = effectiveLabelIds.includes(l.id);
+                        return (
+                          <button
+                            key={l.id}
+                            type="button"
+                            className={`qa-pill ${selected ? 'active' : ''}`}
+                            style={{
+                              borderColor: selected ? l.color : undefined,
+                              color: selected ? l.color : undefined,
+                            }}
+                            onClick={() =>
+                              setManualLabelIds((prev) =>
+                                prev.includes(l.id)
+                                  ? prev.filter((id) => id !== l.id)
+                                  : [...prev, l.id]
+                              )
+                            }
+                          >
+                            @{l.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </motion.div>
+                )}
+
+                {openPicker === 'reminder' && (
+                  <motion.div
+                    key="picker-reminder"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={SPRING_UI}
+                    style={{ overflow: 'hidden', marginTop: 12 }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <input
+                        type="time"
+                        className="input"
+                        aria-label="Hora del recordatorio"
+                        style={{ maxWidth: 150 }}
+                        value={reminderTime}
+                        onChange={(e) => {
+                          setReminderTime(e.target.value);
+                          if (e.target.value && !effectiveDate) {
+                            setDateOverridden(true);
+                            setManualDate(getTodayStr());
+                          }
+                        }}
+                      />
+                      <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                        {effectiveDate
+                          ? `Aviso programado para ${effectiveDate}.`
+                          : 'Se asignará hoy automáticamente al elegir una hora.'}
+                      </span>
+                    </div>
+                  </motion.div>
+                )}
+
+                {openPicker === 'drive' && (
+                  <motion.div
+                    key="picker-drive"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={SPRING_UI}
+                    style={{ overflow: 'hidden', marginTop: 12 }}
+                  >
+                    <input
+                      type="url"
+                      className="input"
+                      aria-label="Enlace de Google Drive"
+                      value={driveLinkInput}
+                      onChange={(e) => {
+                        setDriveLinkInput(e.target.value);
+                        setDriveError(null);
+                      }}
+                      placeholder="https://docs.google.com/..."
+                    />
+                    {driveError && <div className="form-error">{driveError}</div>}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            <div className="modal-footer">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                <Folder size={15} color="var(--text-secondary)" aria-hidden="true" />
+                <select
+                  aria-label="Proyecto destino"
+                  className="select"
+                  style={{ width: 'auto', padding: '5px 8px', fontSize: 'var(--text-sm)' }}
+                  value={effectiveProjectId}
+                  onChange={(e) => {
+                    setProjectOverridden(true);
+                    setManualProjectId(e.target.value);
+                    setSectionOverridden(true);
+                    setManualSectionId(null);
+                    autoEscapeKind('project');
+                    autoEscapeKind('section');
                   }}
                 >
-                  <option value="">Una sola vez</option>
-                  <option value="daily">Cada día</option>
-                  <option value="workdays">Cada día laboral</option>
-                  <option value="weekly">Cada semana</option>
-                  <option value="monthly">Cada mes</option>
+                  {data.projects
+                    .filter((p) => !p.archived)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
                 </select>
+                {projectSections.length > 0 && (
+                  <select
+                    aria-label="Sección destino"
+                    className="select"
+                    style={{ width: 'auto', padding: '5px 8px', fontSize: 'var(--text-sm)' }}
+                    value={effectiveSectionId ?? ''}
+                    onChange={(e) => {
+                      setSectionOverridden(true);
+                      setManualSectionId(e.target.value || null);
+                      autoEscapeKind('section');
+                    }}
+                  >
+                    <option value="">Sin sección</option>
+                    {projectSections.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={closeQuickAdd}>
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  id="btn-quick-add-submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={!(parsed.cleanTitle || input.trim())}
+                >
+                  Añadir tarea
+                </button>
               </div>
             </div>
-          )}
-
-          {openPicker === 'priority' && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-              {([1, 2, 3, 4] as Priority[]).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  style={{
-                    borderColor:
-                      effectivePriority === p ? PRIORITY_META[p].color : 'var(--border-subtle)',
-                    color: PRIORITY_META[p].color,
-                  }}
-                  onClick={() => {
-                    setManualPriority(p);
-                    setOpenPicker(null);
-                  }}
-                >
-                  <Flag size={13} /> {PRIORITY_META[p].label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {openPicker === 'labels' && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-              {data.labels.map((l) => {
-                const selected = effectiveLabelIds.includes(l.id);
-                return (
-                  <button
-                    key={l.id}
-                    type="button"
-                    className={`chip ${selected ? 'accent' : ''}`}
-                    style={{
-                      cursor: 'pointer',
-                      borderColor: selected ? l.color : undefined,
-                      color: selected ? l.color : undefined,
-                    }}
-                    onClick={() =>
-                      setManualLabelIds((prev) =>
-                        prev.includes(l.id) ? prev.filter((id) => id !== l.id) : [...prev, l.id]
-                      )
-                    }
-                  >
-                    @{l.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {openPicker === 'reminder' && (
-            <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
-              <input
-                type="time"
-                className="input"
-                style={{ maxWidth: 150 }}
-                value={reminderTime}
-                onChange={(e) => setReminderTime(e.target.value)}
-              />
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                {effectiveDate
-                  ? `Te avisaremos el ${effectiveDate}.`
-                  : 'Asigna una fecha para activar el recordatorio.'}
-              </span>
-            </div>
-          )}
-
-          {openPicker === 'drive' && (
-            <div style={{ marginTop: 10 }}>
-              <input
-                type="url"
-                className="input"
-                value={driveLinkInput}
-                onChange={(e) => setDriveLinkInput(e.target.value)}
-                placeholder="Pega un enlace de Google Drive, Docs, Sheets o Slides..."
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="modal-footer">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <Folder size={14} color="var(--text-secondary)" />
-            <select
-              aria-label="Proyecto destino"
-              className="select"
-              style={{ width: 'auto', padding: '5px 8px', fontSize: 12.5 }}
-              value={effectiveProjectId}
-              onChange={(e) => {
-                setManualProjectId(e.target.value);
-                setManualSectionId(null);
+            <div
+              style={{
+                padding: '6px 18px 8px',
+                fontSize: 'var(--text-sm)',
+                color: 'var(--text-tertiary)',
+                background: 'var(--bg-sidebar)',
+                borderTop: '1px solid var(--border-subtle)',
               }}
             >
-              {data.projects
-                .filter((p) => !p.archived)
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-            </select>
-            {projectSections.length > 0 && (
-              <select
-                aria-label="Sección destino"
-                className="select"
-                style={{ width: 'auto', padding: '5px 8px', fontSize: 12.5 }}
-                value={effectiveSectionId ?? ''}
-                onChange={(e) => setManualSectionId(e.target.value || null)}
-              >
-                <option value="">Sin sección</option>
-                {projectSections.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={closeQuickAdd}>
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              id="btn-quick-add-submit"
-              className="btn btn-primary btn-sm"
-              disabled={!(parsed.cleanTitle || input.trim())}
-            >
-              Añadir tarea
-            </button>
-          </div>
-        </div>
-      </form>
-    </div>
+              Pulsa Shift + Enter para añadir varias tareas seguidas.
+            </div>
+          </motion.form>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

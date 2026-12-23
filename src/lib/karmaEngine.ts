@@ -1,12 +1,19 @@
-import type { ActivityEvent, KarmaDayPoint, UserSettings, WorkspaceData } from '../types/models';
+import type {
+  ActivityEvent,
+  CompletionRecord,
+  KarmaDayPoint,
+  UserSettings,
+  WorkspaceData,
+} from '../types/models';
 import {
   addDays,
   diffCalendarDays,
   getDayOfWeek,
   getTodayStr,
-  startOfWeekMonday,
-  WEEKDAYS_SHORT_ES,
   parseLocalDate,
+  startOfWeekMonday,
+  toLocalDateFromIso,
+  WEEKDAYS_SHORT_ES,
 } from './dateUtils';
 
 export interface KarmaLevelDef {
@@ -16,18 +23,15 @@ export interface KarmaLevelDef {
   color: string;
 }
 
-/**
- * Los 8 niveles oficiales de Karma inspirados en Todoist.
- */
 export const KARMA_LEVELS: KarmaLevelDef[] = [
-  { level: 'Principiante', minPoints: 0, maxPoints: 499, color: '#808080' },
-  { level: 'Novato', minPoints: 500, maxPoints: 2499, color: '#299438' },
-  { level: 'Intermedio', minPoints: 2500, maxPoints: 4999, color: '#158FAD' },
-  { level: 'Profesional', minPoints: 5000, maxPoints: 7499, color: '#246FE0' },
-  { level: 'Experto', minPoints: 7500, maxPoints: 9999, color: '#EB8909' },
-  { level: 'Maestro', minPoints: 10000, maxPoints: 19999, color: '#D1453B' },
-  { level: 'Gran Maestro', minPoints: 20000, maxPoints: 49999, color: '#B8256F' },
-  { level: 'Iluminado', minPoints: 50000, maxPoints: null, color: '#CF9700' },
+  { level: 'Principiante', minPoints: 0, maxPoints: 499, color: '#64748b' },
+  { level: 'Novato', minPoints: 500, maxPoints: 2499, color: '#047857' },
+  { level: 'Intermedio', minPoints: 2500, maxPoints: 4999, color: '#0e7490' },
+  { level: 'Profesional', minPoints: 5000, maxPoints: 7499, color: '#1d4ed8' },
+  { level: 'Experto', minPoints: 7500, maxPoints: 9999, color: '#b45309' },
+  { level: 'Maestro', minPoints: 10000, maxPoints: 19999, color: '#c9382e' },
+  { level: 'Gran Maestro', minPoints: 20000, maxPoints: 49999, color: '#be123c' },
+  { level: 'Iluminado', minPoints: 50000, maxPoints: null, color: '#854d0e' },
 ];
 
 export interface KarmaLevelInfo {
@@ -91,18 +95,37 @@ export interface ProductivityStats {
   karmaTrend: KarmaDayPoint[];
 }
 
-function getDateFromIso(iso: string): string {
-  const d = new Date(iso);
-  return getTodayStr(d);
+export function computeCompletionKarmaDelta(usedAdvancedFeature: boolean): number {
+  return 6 + (usedAdvancedFeature ? 2 : 0);
+}
+
+/**
+ * Fuente unificada de completaciones: incluye tareas completadas normales y
+ * ocurrencias registradas de tareas recurrentes.
+ */
+function getEffectiveCompletions(data: WorkspaceData): CompletionRecord[] {
+  if (Array.isArray(data.completions) && data.completions.length > 0) {
+    return data.completions;
+  }
+  return data.tasks
+    .filter((t) => t.completed && t.completedAt)
+    .map((t) => ({
+      id: `fallback_${t.id}`,
+      taskId: t.id,
+      projectId: t.projectId,
+      completedAt: t.completedAt!,
+      karmaDelta: 6,
+      isRecurring: Boolean(t.recurrence),
+    }));
 }
 
 function buildSegments(
-  taskList: WorkspaceData['tasks'],
+  items: CompletionRecord[],
   projects: WorkspaceData['projects']
 ): ProjectBarSegment[] {
   const counts = new Map<string, number>();
-  for (const t of taskList) {
-    counts.set(t.projectId, (counts.get(t.projectId) ?? 0) + 1);
+  for (const c of items) {
+    counts.set(c.projectId, (counts.get(c.projectId) ?? 0) + 1);
   }
   const out: ProjectBarSegment[] = [];
   counts.forEach((count, projectId) => {
@@ -110,7 +133,7 @@ function buildSegments(
     out.push({
       projectId,
       projectName: p?.name ?? 'Otros',
-      color: p?.color ?? '#808080',
+      color: p?.color ?? '#64748b',
       count,
     });
   });
@@ -122,20 +145,18 @@ export function computeProductivityStats(
   now: Date = new Date()
 ): ProductivityStats {
   const today = getTodayStr(now);
-  const completedTasks = data.tasks.filter((t) => t.completed && t.completedAt);
+  const completions = getEffectiveCompletions(data);
 
-  // Agrupar completadas por día local
-  const byDay = new Map<string, WorkspaceData['tasks']>();
-  for (const t of completedTasks) {
-    const dayKey = getDateFromIso(t.completedAt!);
+  const byDay = new Map<string, CompletionRecord[]>();
+  for (const c of completions) {
+    const dayKey = toLocalDateFromIso(c.completedAt);
     const arr = byDay.get(dayKey) ?? [];
-    arr.push(t);
+    arr.push(c);
     byDay.set(dayKey, arr);
   }
 
   const completedToday = (byDay.get(today) ?? []).length;
 
-  // Últimos 7 días (antiguo -> hoy)
   const last7Days: PeriodBarData[] = [];
   for (let i = 6; i >= 0; i--) {
     const dateKey = addDays(today, -i);
@@ -150,42 +171,40 @@ export function computeProductivityStats(
     });
   }
 
-  // Últimas 4 semanas (lunes -> domingo)
   const thisMonday = startOfWeekMonday(today);
   const last4Weeks: PeriodBarData[] = [];
   for (let w = 3; w >= 0; w--) {
     const weekStart = addDays(thisMonday, -w * 7);
     const weekEnd = addDays(weekStart, 6);
-    const weekTasks = completedTasks.filter((t) => {
-      const dStr = getDateFromIso(t.completedAt!);
+    const weekItems = completions.filter((c) => {
+      const dStr = toLocalDateFromIso(c.completedAt);
       return dStr >= weekStart && dStr <= weekEnd;
     });
     last4Weeks.push({
       key: weekStart,
       label: w === 0 ? 'Actual' : `Sem -${w}`,
-      total: weekTasks.length,
-      segments: buildSegments(weekTasks, data.projects),
+      total: weekItems.length,
+      segments: buildSegments(weekItems, data.projects),
       isTodayOrCurrent: w === 0,
     });
   }
 
   const completedThisWeek = last4Weeks[last4Weeks.length - 1]?.total ?? 0;
 
-  // Tareas con 5+ días de retraso (penalización Karma)
   const overduePenaltyCount = data.tasks.filter((t) => {
     if (t.completed || !t.dueDate) return false;
     return diffCalendarDays(t.dueDate, today) >= 5;
   }).length;
 
-  // Rachas respetando días de descanso y modo vacaciones
   const { dailyGoal, weeklyGoal, daysOff, vacationMode } = data.settings;
   const dailyGoalMet = dailyGoal === 0 || completedToday >= dailyGoal;
   const weeklyGoalMet = weeklyGoal === 0 || completedThisWeek >= weeklyGoal;
 
-  let streak = 0;
+  // Racha diaria real (puede caer a 0 si el día anterior laborable no alcanzó la meta)
+  let currentDailyStreak = 0;
   if (dailyGoal > 0) {
     let cursor = today;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 90; i++) {
       const dow = getDayOfWeek(cursor);
       const count = (byDay.get(cursor) ?? []).length;
       if (vacationMode || daysOff.includes(dow)) {
@@ -193,43 +212,72 @@ export function computeProductivityStats(
         continue;
       }
       if (count >= dailyGoal) {
-        streak++;
+        currentDailyStreak++;
       } else if (i > 0) {
         break;
       }
       cursor = addDays(cursor, -1);
     }
   }
-  const currentDailyStreak = Math.max(streak, data.settings.currentDailyStreak);
   const longestDailyStreak = Math.max(currentDailyStreak, data.settings.longestDailyStreak);
 
-  // Tendencia Karma últimos 7 días
+  // Racha semanal real calculada sobre semanas consecutivas (lunes a domingo)
+  let currentWeeklyStreak = 0;
+  if (weeklyGoal > 0) {
+    for (let w = 0; w < 26; w++) {
+      const weekStart = addDays(thisMonday, -w * 7);
+      const weekEnd = addDays(weekStart, 6);
+      const count = completions.filter((c) => {
+        const dStr = toLocalDateFromIso(c.completedAt);
+        return dStr >= weekStart && dStr <= weekEnd;
+      }).length;
+      if (count >= weeklyGoal) {
+        currentWeeklyStreak++;
+      } else if (w > 0 && !vacationMode) {
+        break;
+      }
+    }
+  }
+  const longestWeeklyStreak = Math.max(currentWeeklyStreak, data.settings.longestWeeklyStreak);
+
+  // Tendencia Karma: inicializar con el último punto histórico <= today - 6d (NO el de hoy)
+  const startKey = addDays(today, -6);
+  const sortedHistory = [...data.settings.karmaHistory].sort((a, b) => a.date.localeCompare(b.date));
   const karmaByDay = new Map<string, KarmaDayPoint>();
-  for (const pt of data.settings.karmaHistory) {
+  for (const pt of sortedHistory) {
     karmaByDay.set(pt.date, pt);
   }
+  const priorPoint = [...sortedHistory].reverse().find((p) => p.date <= startKey);
+  let runningPts = priorPoint
+    ? priorPoint.points
+    : sortedHistory[0]?.points ?? data.settings.karmaPoints;
+
   const karmaTrend: KarmaDayPoint[] = [];
-  let runningPts = data.settings.karmaPoints;
   for (let i = 6; i >= 0; i--) {
     const dk = addDays(today, -i);
     const existing = karmaByDay.get(dk);
+    const dayCount = (byDay.get(dk) ?? []).length;
     if (existing) {
       runningPts = existing.points;
-      karmaTrend.push(existing);
+      karmaTrend.push({
+        ...existing,
+        completed: Math.max(existing.completed, dayCount),
+        goalReached: dailyGoal > 0 && dayCount >= dailyGoal,
+      });
     } else {
       karmaTrend.push({
         date: dk,
         points: runningPts,
         added: 0,
-        completed: (byDay.get(dk) ?? []).length,
+        completed: dayCount,
         advanced: 0,
-        goalReached: dailyGoal > 0 && (byDay.get(dk) ?? []).length >= dailyGoal,
+        goalReached: dailyGoal > 0 && dayCount >= dailyGoal,
       });
     }
   }
 
   return {
-    totalCompleted: completedTasks.length,
+    totalCompleted: completions.length,
     completedToday,
     completedThisWeek,
     dailyGoal,
@@ -240,41 +288,29 @@ export function computeProductivityStats(
     last4Weeks,
     currentDailyStreak,
     longestDailyStreak,
-    currentWeeklyStreak: data.settings.currentWeeklyStreak,
-    longestWeeklyStreak: data.settings.longestWeeklyStreak,
+    currentWeeklyStreak,
+    longestWeeklyStreak,
     overduePenaltyCount,
     karmaTrend,
   };
 }
 
 /**
- * Actualiza los puntos e historial de Karma tras un evento.
+ * Aplica un delta exacto de Karma (positivo o negativo) permitiendo reversión idempotente.
  */
-export function applyKarmaForEvent(
+export function applyKarmaDelta(
   settings: UserSettings,
-  eventType: ActivityEvent['type'],
-  usedAdvancedFeature = false,
-  now: Date = new Date()
+  delta: number,
+  meta: { addedInc?: number; completedInc?: number; advancedInc?: number; goalReached?: boolean },
+  now: Date = new Date(),
+  bypassProtection = false
 ): UserSettings {
-  if (!settings.karmaEnabled || settings.vacationMode) return settings;
-  const today = getTodayStr(now);
-  if (settings.daysOff.includes(now.getDay())) return settings;
-
-  let delta = 0;
-  let addedInc = 0;
-  let completedInc = 0;
-  let advancedInc = usedAdvancedFeature ? 1 : 0;
-
-  if (eventType === 'task_added') {
-    delta = 2 + (usedAdvancedFeature ? 2 : 0);
-    addedInc = 1;
-  } else if (eventType === 'task_completed') {
-    delta = 6 + (usedAdvancedFeature ? 2 : 0);
-    completedInc = 1;
-  } else if (eventType === 'task_uncompleted') {
-    delta = -6;
+  if (!settings.karmaEnabled) return settings;
+  if (!bypassProtection && (settings.vacationMode || settings.daysOff.includes(now.getDay()))) {
+    return settings;
   }
 
+  const today = getTodayStr(now);
   const nextPoints = Math.max(0, settings.karmaPoints + delta);
   const history = [...settings.karmaHistory];
   const idx = history.findIndex((p) => p.date === today);
@@ -284,18 +320,19 @@ export function applyKarmaForEvent(
     history[idx] = {
       ...cur,
       points: nextPoints,
-      added: cur.added + addedInc,
-      completed: Math.max(0, cur.completed + completedInc),
-      advanced: cur.advanced + advancedInc,
+      added: Math.max(0, cur.added + (meta.addedInc ?? 0)),
+      completed: Math.max(0, cur.completed + (meta.completedInc ?? 0)),
+      advanced: Math.max(0, cur.advanced + (meta.advancedInc ?? 0)),
+      goalReached: meta.goalReached ?? cur.goalReached,
     };
   } else {
     history.push({
       date: today,
       points: nextPoints,
-      added: addedInc,
-      completed: Math.max(0, completedInc),
-      advanced: advancedInc,
-      goalReached: false,
+      added: Math.max(0, meta.addedInc ?? 0),
+      completed: Math.max(0, meta.completedInc ?? 0),
+      advanced: Math.max(0, meta.advancedInc ?? 0),
+      goalReached: meta.goalReached ?? false,
     });
   }
 
@@ -304,4 +341,73 @@ export function applyKarmaForEvent(
     karmaPoints: nextPoints,
     karmaHistory: history.slice(-30),
   };
+}
+
+export function applyKarmaForEvent(
+  settings: UserSettings,
+  eventType: ActivityEvent['type'],
+  usedAdvancedFeature = false,
+  now: Date = new Date(),
+  exactUndoDelta?: number
+): UserSettings {
+  if (eventType === 'task_added') {
+    return applyKarmaDelta(
+      settings,
+      2 + (usedAdvancedFeature ? 2 : 0),
+      { addedInc: 1, advancedInc: usedAdvancedFeature ? 1 : 0 },
+      now
+    );
+  }
+  if (eventType === 'task_completed') {
+    const delta = computeCompletionKarmaDelta(usedAdvancedFeature);
+    return applyKarmaDelta(
+      settings,
+      delta,
+      { completedInc: 1, advancedInc: usedAdvancedFeature ? 1 : 0 },
+      now
+    );
+  }
+  if (eventType === 'task_uncompleted') {
+    const delta =
+      exactUndoDelta !== undefined
+        ? -Math.abs(exactUndoDelta)
+        : -computeCompletionKarmaDelta(usedAdvancedFeature);
+    return applyKarmaDelta(settings, delta, { completedInc: -1 }, now, true);
+  }
+  return settings;
+}
+
+/**
+ * Penalización diaria idempotente por tareas con 5+ días de retraso (solo si Karma está activo
+ * y no es día de descanso ni modo vacaciones).
+ */
+export function applyDailyOverduePenaltyIfNeeded(
+  data: WorkspaceData,
+  now: Date = new Date()
+): { updated: boolean; settings: UserSettings; penaltyApplied: number } {
+  const today = getTodayStr(now);
+  const { settings } = data;
+  if (
+    !settings.karmaEnabled ||
+    settings.vacationMode ||
+    settings.daysOff.includes(now.getDay()) ||
+    settings.lastOverduePenaltyDate === today
+  ) {
+    return { updated: false, settings, penaltyApplied: 0 };
+  }
+
+  const overdueCount = data.tasks.filter(
+    (t) => !t.completed && t.dueDate && diffCalendarDays(t.dueDate, today) >= 5
+  ).length;
+  if (overdueCount === 0) {
+    return {
+      updated: true,
+      settings: { ...settings, lastOverduePenaltyDate: today },
+      penaltyApplied: 0,
+    };
+  }
+
+  const penalty = Math.min(20, overdueCount * 2);
+  const next = applyKarmaDelta({ ...settings, lastOverduePenaltyDate: today }, -penalty, {}, now);
+  return { updated: true, settings: next, penaltyApplied: penalty };
 }

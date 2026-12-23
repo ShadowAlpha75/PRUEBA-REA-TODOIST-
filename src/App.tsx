@@ -1,10 +1,26 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Pencil, Filter, Hash, PanelLeft, Plus, Star, Tag, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { MotionConfig } from 'motion/react';
+import {
+  Archive,
+  Calendar,
+  CalendarDays,
+  Filter,
+  FolderKanban,
+  Hash,
+  Inbox,
+  PanelLeft,
+  Pencil,
+  Plus,
+  Star,
+  Tag,
+  Trash2,
+} from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
-import { getTodayStr, formatLongDateES } from './lib/dateUtils';
+import { formatLongDateES, getTodayStr, toLocalDateFromIso } from './lib/dateUtils';
 import { evaluateFilterQuery } from './lib/filterEngine';
+import { getUpcomingTasks } from './lib/projectUtils';
 import { sortTasks } from './lib/taskUtils';
-import { Project, ViewPreference } from './types/models';
+import type { CustomFilter, Priority, Project, ViewPreference } from './types/models';
 import { Sidebar } from './components/Sidebar';
 import { ListView } from './components/ListView';
 import { BoardView } from './components/BoardView';
@@ -14,6 +30,7 @@ import { QuickAddModal } from './components/QuickAddModal';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { SearchModal } from './components/SearchModal';
 import { ProjectModal } from './components/ProjectModal';
+import { FilterModal } from './components/FilterModal';
 import { FiltersLabelsView } from './components/FiltersLabelsView';
 import { ReportsProductivityView } from './components/ReportsProductivityView';
 import { DriveSyncView } from './components/DriveSyncView';
@@ -21,6 +38,9 @@ import { CloudAuthModal } from './components/CloudAuthModal';
 import { SettingsModal } from './components/SettingsModal';
 import { UndoToast } from './components/UndoToast';
 import { TaskRow } from './components/TaskRow';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { PwaInstallModal, PwaStatusBanners } from './components/PwaInstallModal';
+import { BatchActionBar } from './components/BatchActionBar';
 
 const WorkspaceShell: React.FC = () => {
   const {
@@ -28,60 +48,33 @@ const WorkspaceShell: React.FC = () => {
     nav,
     setNav,
     openQuickAdd,
-    closeQuickAdd,
     setSearchOpen,
-    setSelectedTaskId,
-    setCloudModalOpen,
-    setSettingsModalOpen,
     getViewPref,
     updateViewPref,
     updateProject,
+    archiveProject,
     deleteProject,
+    requestConfirm,
+    handleTopEscape,
+    undoLastAction,
+    toggleCompleteTask,
+    updateTask,
+    deleteTask,
   } = useApp();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
   const [projectModalState, setProjectModalState] = useState<{
     open: boolean;
     parentId?: string | null;
     editing?: Project | null;
   }>({ open: false });
 
-  // Atajos globales: Q (Añadir rápido), Ctrl/Cmd+K (Buscar), Escape (Cerrar)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inInput =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen(true);
-        return;
-      }
-
-      if (e.key === 'Escape') {
-        closeQuickAdd();
-        setSearchOpen(false);
-        setSelectedTaskId(null);
-        setCloudModalOpen(false);
-        setSettingsModalOpen(false);
-        setProjectModalState({ open: false });
-        return;
-      }
-
-      if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'q') {
-        e.preventDefault();
-        openQuickAdd();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeQuickAdd, openQuickAdd, setCloudModalOpen, setSearchOpen, setSelectedTaskId, setSettingsModalOpen]);
+  const [editingFilterModal, setEditingFilterModal] = useState<CustomFilter | null>(null);
 
   const todayStr = getTodayStr();
 
@@ -114,15 +107,19 @@ const WorkspaceShell: React.FC = () => {
       return data.tasks.filter((t) => t.projectId === 'inbox');
     }
     if (nav.kind === 'today') {
+      if (pref.viewLayout === 'calendar') {
+        // En modo calendario de Hoy mostrar todas las tareas con fecha para poder navegar entre días
+        return data.tasks.filter((t) => t.dueDate !== null);
+      }
       return data.tasks.filter((t) => {
         if (t.completed) {
-          return t.completedAt && getTodayStr(new Date(t.completedAt)) === todayStr;
+          return Boolean(t.completedAt && toLocalDateFromIso(t.completedAt) === todayStr);
         }
         return Boolean(t.dueDate && t.dueDate <= todayStr);
       });
     }
     if (nav.kind === 'upcoming') {
-      return data.tasks.filter((t) => t.dueDate !== null);
+      return getUpcomingTasks(data.tasks, todayStr, true);
     }
     if (nav.kind === 'project') {
       return data.tasks.filter((t) => t.projectId === nav.projectId);
@@ -131,12 +128,196 @@ const WorkspaceShell: React.FC = () => {
       return data.tasks.filter((t) => t.labelIds.includes(nav.labelId));
     }
     return [];
-  }, [data.tasks, nav, todayStr]);
+  }, [data.tasks, nav, todayStr, pref.viewLayout]);
 
   const filterSegments = useMemo(() => {
     if (!activeFilter) return [];
     return evaluateFilterQuery(activeFilter.query, data, new Date(), pref.showCompleted);
   }, [activeFilter, data, pref.showCompleted]);
+
+  const navigableTaskIds = useMemo(() => {
+    if (nav.kind === 'filter') {
+      return filterSegments.flatMap((s) => s.tasks.filter((t) => !t.completed).map((t) => t.id));
+    }
+    return sortTasks(
+      viewTasks.filter((t) => !t.completed && t.parentId === null),
+      pref.sortBy
+    ).map((t) => t.id);
+  }, [nav.kind, filterSegments, viewTasks, pref.sortBy]);
+
+  // Reiniciar scroll e indicador al cambiar de vista
+  useEffect(() => {
+    setIsScrolled(false);
+    setFocusedTaskId(null);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [nav]);
+
+  // Atajos globales y capa superior de Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !inInput) {
+        e.preventDefault();
+        undoLastAction();
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (!handleTopEscape() && mobileMenuOpen) {
+          setMobileMenuOpen(false);
+        }
+        return;
+      }
+
+      if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'q') {
+        e.preventDefault();
+        openQuickAdd(
+          activeProject
+            ? { projectId: activeProject.id }
+            : nav.kind === 'today'
+              ? { dueDate: todayStr }
+              : undefined
+        );
+        return;
+      }
+
+      if (!isTaskListView || navigableTaskIds.length === 0) return;
+
+      if (key === 'j') {
+        e.preventDefault();
+        setFocusedTaskId((prev) => {
+          const idx = prev ? navigableTaskIds.indexOf(prev) : -1;
+          return navigableTaskIds[(idx + 1) % navigableTaskIds.length];
+        });
+      } else if (key === 'k') {
+        e.preventDefault();
+        setFocusedTaskId((prev) => {
+          const idx = prev ? navigableTaskIds.indexOf(prev) : 0;
+          return navigableTaskIds[(idx - 1 + navigableTaskIds.length) % navigableTaskIds.length];
+        });
+      } else if (focusedTaskId && key === 'x') {
+        e.preventDefault();
+        toggleCompleteTask(focusedTaskId);
+      } else if (focusedTaskId && ['1', '2', '3', '4'].includes(key)) {
+        e.preventDefault();
+        updateTask(focusedTaskId, { priority: Number(key) as Priority }, true);
+      } else if (focusedTaskId && key === 't') {
+        e.preventDefault();
+        updateTask(focusedTaskId, { dueDate: todayStr }, true);
+      } else if (focusedTaskId && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        deleteTask(focusedTaskId);
+        setFocusedTaskId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeProject,
+    deleteTask,
+    focusedTaskId,
+    handleTopEscape,
+    isTaskListView,
+    mobileMenuOpen,
+    nav.kind,
+    navigableTaskIds,
+    openQuickAdd,
+    setSearchOpen,
+    todayStr,
+    toggleCompleteTask,
+    undoLastAction,
+    updateTask,
+  ]);
+
+  const confirmDeleteActiveProject = (proj: Project) => {
+    requestConfirm({
+      title: `Eliminar "${proj.name}"`,
+      message:
+        'Se eliminarán el proyecto, sus secciones y sus tareas. También puedes archivarlo para conservar el historial.',
+      confirmLabel: 'Eliminar',
+      secondaryLabel: 'Archivar proyecto',
+      danger: true,
+      onConfirm: () => deleteProject(proj.id),
+      onSecondary: () => archiveProject(proj.id),
+    });
+  };
+
+  const renderProjectActions = (proj: Project) => {
+    if (proj.isInbox) return null;
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+        <button
+          type="button"
+          className="icon-btn sm"
+          aria-label={proj.isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+          title="Favorito"
+          onClick={() => updateProject(proj.id, { isFavorite: !proj.isFavorite })}
+        >
+          <Star
+            size={15}
+            color={proj.isFavorite ? 'var(--warning)' : 'var(--text-tertiary)'}
+            fill={proj.isFavorite ? 'var(--warning)' : 'none'}
+          />
+        </button>
+        <button
+          type="button"
+          className="icon-btn sm"
+          aria-label="Editar proyecto"
+          title="Editar proyecto"
+          onClick={() => setProjectModalState({ open: true, editing: proj })}
+        >
+          <Pencil size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn sm"
+          aria-label="Archivar proyecto"
+          title="Archivar proyecto"
+          onClick={() => archiveProject(proj.id)}
+        >
+          <Archive size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn sm"
+          aria-label="Eliminar proyecto"
+          title="Eliminar proyecto"
+          onClick={() => confirmDeleteActiveProject(proj)}
+        >
+          <Trash2 size={15} />
+        </button>
+      </div>
+    );
+  };
+
+  const compactTitle = useMemo(() => {
+    if (nav.kind === 'inbox') return 'Buzón';
+    if (nav.kind === 'today') return 'Hoy';
+    if (nav.kind === 'upcoming') return 'Próximo';
+    if (nav.kind === 'filters-hub') return 'Filtros y etiquetas';
+    if (nav.kind === 'reports') return 'Reportes';
+    if (nav.kind === 'drive') return 'Google Drive';
+    if (nav.kind === 'project') return activeProject?.name ?? 'Proyecto';
+    if (nav.kind === 'filter') return activeFilter?.name ?? 'Filtro';
+    if (nav.kind === 'label') return activeLabel ? `@${activeLabel.name}` : 'Etiqueta';
+    return 'Tasks Done';
+  }, [nav.kind, activeProject, activeFilter, activeLabel]);
 
   const isFullBleed =
     isTaskListView && (pref.viewLayout === 'board' || pref.viewLayout === 'calendar');
@@ -152,46 +333,62 @@ const WorkspaceShell: React.FC = () => {
       return <DriveSyncView />;
     }
 
-    // Vista de filtro (soporta múltiples listas separadas por ',')
     if (nav.kind === 'filter' && activeFilter) {
+      const filterHeader = (
+        <div className="view-header">
+          <div>
+            <h1 className="view-title">
+              <Filter size={21} color={activeFilter.color} aria-hidden="true" />
+              {activeFilter.name}
+            </h1>
+            <p className="view-subtitle">
+              {activeFilter.description || (
+                <span className="mono-input">{activeFilter.query}</span>
+              )}
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setEditingFilterModal(activeFilter)}
+            >
+              <Pencil size={14} aria-hidden="true" /> Editar filtro
+            </button>
+          </div>
+        </div>
+      );
+
       if (filterSegments.length > 1 && pref.viewLayout === 'list') {
         return (
           <div className="view-container">
-            <div className="view-header">
-              <div>
-                <h1 className="view-title">
-                  <Filter size={22} color={activeFilter.color} />
-                  {activeFilter.name}
-                </h1>
-                <p className="view-subtitle">
-                  {activeFilter.description || (
-                    <code>{activeFilter.query}</code>
-                  )}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setNav({ kind: 'filters-hub' })}
-              >
-                Gestionar filtros
-              </button>
-            </div>
+            {filterHeader}
             {filterSegments.map((seg) => (
               <div key={seg.querySegment} className="task-section">
                 <div className="task-section-header">
                   <span className="task-section-title-btn">
                     {seg.title}{' '}
-                    <span className="section-count">{seg.tasks.length}</span>
+                    <span className="section-count tabular-nums">{seg.tasks.length}</span>
                   </span>
                 </div>
                 {seg.tasks.length === 0 ? (
-                  <p style={{ fontSize: 12.5, color: 'var(--text-tertiary)', padding: '6px 0' }}>
+                  <p
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      color: 'var(--text-tertiary)',
+                      padding: '6px 0',
+                    }}
+                  >
                     Sin tareas en esta lista.
                   </p>
                 ) : (
                   sortTasks(seg.tasks, pref.sortBy).map((t) => (
-                    <TaskRow key={`${seg.querySegment}-${t.id}`} task={t} />
+                    <TaskRow
+                      key={`${seg.querySegment}-${t.id}`}
+                      task={t}
+                      focused={focusedTaskId === t.id}
+                      reorderable={false}
+                    />
                   ))
                 )}
               </div>
@@ -205,12 +402,15 @@ const WorkspaceShell: React.FC = () => {
       );
       if (pref.viewLayout === 'board') {
         return (
-          <BoardView
-            tasks={combined}
-            sortBy={pref.sortBy}
-            groupBy={pref.groupBy}
-            showCompleted={pref.showCompleted}
-          />
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <div style={{ padding: '6px 24px 4px' }}>{filterHeader}</div>
+            <BoardView
+              tasks={combined}
+              sortBy={pref.sortBy}
+              groupBy={pref.groupBy}
+              showCompleted={pref.showCompleted}
+            />
+          </div>
         );
       }
       if (pref.viewLayout === 'calendar') {
@@ -218,28 +418,18 @@ const WorkspaceShell: React.FC = () => {
       }
       return (
         <div className="view-container">
-          <div className="view-header">
-            <div>
-              <h1 className="view-title">
-                <Filter size={22} color={activeFilter.color} />
-                {activeFilter.name}
-              </h1>
-              <p className="view-subtitle">
-                {activeFilter.description || activeFilter.query}
-              </p>
-            </div>
-          </div>
+          {filterHeader}
           <ListView
             tasks={combined}
             sortBy={pref.sortBy}
             groupBy={pref.groupBy}
             showCompleted={pref.showCompleted}
+            focusedTaskId={focusedTaskId}
           />
         </div>
       );
     }
 
-    // Cabecera para Buzón / Hoy / Próximo / Proyecto / Etiqueta
     let headerTitle: React.ReactNode = 'Hoy';
     let headerSubtitle = '';
     if (nav.kind === 'inbox') {
@@ -254,15 +444,15 @@ const WorkspaceShell: React.FC = () => {
     } else if (nav.kind === 'project' && activeProject) {
       headerTitle = (
         <>
-          <Hash size={22} color={activeProject.color} />
+          <Hash size={21} color={activeProject.color} aria-hidden="true" />
           {activeProject.name}
         </>
       );
-      headerSubtitle = `${data.tasks.filter((t) => !t.completed && t.parentId === null && t.projectId === activeProject.id).length} tarea(s) pendientes`;
+      headerSubtitle = `${data.tasks.filter((t) => !t.completed && t.parentId === null && t.projectId === activeProject.id).length} tareas pendientes`;
     } else if (nav.kind === 'label' && activeLabel) {
       headerTitle = (
         <>
-          <Tag size={22} color={activeLabel.color} />@{activeLabel.name}
+          <Tag size={21} color={activeLabel.color} aria-hidden="true" />@{activeLabel.name}
         </>
       );
     }
@@ -270,11 +460,20 @@ const WorkspaceShell: React.FC = () => {
     if (pref.viewLayout === 'board') {
       return (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{ padding: '6px 24px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div
+            style={{
+              padding: '8px 24px 8px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+            }}
+          >
             <div>
-              <h1 className="view-title" style={{ fontSize: 21 }}>{headerTitle}</h1>
+              <h1 className="view-title">{headerTitle}</h1>
               {headerSubtitle && <p className="view-subtitle">{headerSubtitle}</p>}
             </div>
+            {activeProject && renderProjectActions(activeProject)}
           </div>
           <BoardView
             tasks={viewTasks}
@@ -289,12 +488,29 @@ const WorkspaceShell: React.FC = () => {
 
     if (pref.viewLayout === 'calendar') {
       return (
-        <CalendarView
-          tasks={viewTasks}
-          initialMode={nav.kind === 'today' ? 'day' : 'week'}
-          showCompleted={pref.showCompleted}
-          projectIdDefault={activeProject?.id}
-        />
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {activeProject && !activeProject.isInbox && (
+            <div
+              style={{
+                padding: '6px 20px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <h1 className="view-title" style={{ fontSize: 'var(--text-heading)' }}>
+                {headerTitle}
+              </h1>
+              {renderProjectActions(activeProject)}
+            </div>
+          )}
+          <CalendarView
+            tasks={viewTasks}
+            initialMode={nav.kind === 'today' ? 'day' : 'week'}
+            showCompleted={pref.showCompleted}
+            projectIdDefault={activeProject?.id}
+          />
+        </div>
       );
     }
 
@@ -305,40 +521,7 @@ const WorkspaceShell: React.FC = () => {
             <h1 className="view-title">{headerTitle}</h1>
             {headerSubtitle && <p className="view-subtitle">{headerSubtitle}</p>}
           </div>
-          {activeProject && !activeProject.isInbox && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <button
-                type="button"
-                className="icon-btn sm"
-                title="Favorito"
-                onClick={() =>
-                  updateProject(activeProject.id, { isFavorite: !activeProject.isFavorite })
-                }
-              >
-                <Star
-                  size={15}
-                  color={activeProject.isFavorite ? '#EB8909' : 'var(--text-tertiary)'}
-                  fill={activeProject.isFavorite ? '#EB8909' : 'none'}
-                />
-              </button>
-              <button
-                type="button"
-                className="icon-btn sm"
-                title="Editar proyecto"
-                onClick={() => setProjectModalState({ open: true, editing: activeProject })}
-              >
-                <Pencil size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn sm"
-                title="Eliminar proyecto"
-                onClick={() => deleteProject(activeProject.id)}
-              >
-                <Trash2 size={15} />
-              </button>
-            </div>
-          )}
+          {activeProject && renderProjectActions(activeProject)}
         </div>
 
         <ListView
@@ -350,6 +533,7 @@ const WorkspaceShell: React.FC = () => {
           showOverdueSection={nav.kind === 'today' || nav.kind === 'upcoming'}
           showProjectBadge={nav.kind !== 'project'}
           defaultDueDate={nav.kind === 'today' ? todayStr : null}
+          focusedTaskId={focusedTaskId}
         />
       </div>
     );
@@ -368,21 +552,22 @@ const WorkspaceShell: React.FC = () => {
       />
 
       <main className="main-area">
-        <header className="topbar">
+        <PwaStatusBanners />
+
+        <header className={`topbar ${isScrolled ? 'scrolled' : ''}`}>
           <div className="topbar-left">
-            {(sidebarCollapsed || typeof window !== 'undefined') && (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Abrir menú lateral"
-                onClick={() => {
-                  if (window.innerWidth <= 860) setMobileMenuOpen((v) => !v);
-                  else setSidebarCollapsed((v) => !v);
-                }}
-              >
-                <PanelLeft size={18} />
-              </button>
-            )}
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Abrir menú lateral"
+              onClick={() => {
+                if (window.innerWidth <= 860) setMobileMenuOpen((v) => !v);
+                else setSidebarCollapsed((v) => !v);
+              }}
+            >
+              <PanelLeft size={18} />
+            </button>
+            <span className="topbar-title-compact">{compactTitle}</span>
           </div>
 
           <div className="topbar-right">
@@ -406,18 +591,78 @@ const WorkspaceShell: React.FC = () => {
                 )
               }
             >
-              <Plus size={14} strokeWidth={2.5} />
+              <Plus size={15} strokeWidth={2.5} aria-hidden="true" />
               Añadir tarea
             </button>
           </div>
         </header>
 
-        <div className={`view-scroll ${isFullBleed ? 'full-bleed' : ''}`}>
+        <div
+          ref={scrollRef}
+          className={`view-scroll ${isFullBleed ? 'full-bleed' : ''}`}
+          onScroll={(e) => {
+            const scrolled = e.currentTarget.scrollTop > 12;
+            if (scrolled !== isScrolled) setIsScrolled(scrolled);
+          }}
+        >
           {renderMainContent()}
         </div>
       </main>
 
-      {/* Modales y Drawers globales */}
+      {/* Navegación inferior móvil + FAB único */}
+      <nav className="mobile-tabbar" aria-label="Navegación rápida móvil">
+        <button
+          type="button"
+          className={`mobile-tab-btn ${nav.kind === 'today' ? 'active' : ''}`}
+          onClick={() => setNav({ kind: 'today' })}
+        >
+          <Calendar size={19} aria-hidden="true" />
+          <span>Hoy</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${nav.kind === 'upcoming' ? 'active' : ''}`}
+          onClick={() => setNav({ kind: 'upcoming' })}
+        >
+          <CalendarDays size={19} aria-hidden="true" />
+          <span>Próximo</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${nav.kind === 'inbox' ? 'active' : ''}`}
+          onClick={() => setNav({ kind: 'inbox' })}
+        >
+          <Inbox size={19} aria-hidden="true" />
+          <span>Buzón</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab-btn ${nav.kind === 'filters-hub' || nav.kind === 'filter' || nav.kind === 'label' ? 'active' : ''}`}
+          onClick={() => setNav({ kind: 'filters-hub' })}
+        >
+          <FolderKanban size={19} aria-hidden="true" />
+          <span>Filtros</span>
+        </button>
+      </nav>
+
+      <button
+        type="button"
+        className="mobile-fab"
+        aria-label="Añadir tarea nueva"
+        onClick={() =>
+          openQuickAdd(
+            activeProject
+              ? { projectId: activeProject.id }
+              : nav.kind === 'today'
+                ? { dueDate: todayStr }
+                : undefined
+          )
+        }
+      >
+        <Plus size={24} strokeWidth={2.5} aria-hidden="true" />
+      </button>
+
+      {/* Capas globales */}
       <QuickAddModal />
       <TaskDetailDrawer />
       <SearchModal />
@@ -427,8 +672,16 @@ const WorkspaceShell: React.FC = () => {
         editingProject={projectModalState.editing}
         onClose={() => setProjectModalState({ open: false })}
       />
+      <FilterModal
+        open={Boolean(editingFilterModal)}
+        editingFilter={editingFilterModal}
+        onClose={() => setEditingFilterModal(null)}
+      />
       <CloudAuthModal />
       <SettingsModal />
+      <PwaInstallModal />
+      <BatchActionBar />
+      <ConfirmDialog />
       <UndoToast />
     </div>
   );
@@ -436,9 +689,11 @@ const WorkspaceShell: React.FC = () => {
 
 export function App() {
   return (
-    <AppProvider>
-      <WorkspaceShell />
-    </AppProvider>
+    <MotionConfig reducedMotion="user">
+      <AppProvider>
+        <WorkspaceShell />
+      </AppProvider>
+    </MotionConfig>
   );
 }
 

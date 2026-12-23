@@ -1,25 +1,69 @@
 import React, { useState } from 'react';
-import { Pencil, Filter, Plus, Star, Tag, Trash2 } from 'lucide-react';
+import { Filter, Pencil, Plus, Star, Tag, Trash2, Check, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { evaluateFilterQuery } from '../lib/filterEngine';
-import { CustomFilter, PROJECT_COLORS } from '../types/models';
+import { PROJECT_COLORS } from '../types/models';
+import type { CustomFilter } from '../types/models';
 import { FilterModal } from './FilterModal';
 
 export const FiltersLabelsView: React.FC = () => {
-  const { data, setNav, updateFilter, deleteFilter, addLabel, updateLabel, deleteLabel } = useApp();
+  const {
+    data,
+    setNav,
+    updateFilter,
+    deleteFilter,
+    addLabel,
+    updateLabel,
+    deleteLabel,
+    pushToast,
+  } = useApp();
+
   const [filterModalOpen, setFilterModalOpen] = useState(false);
   const [editingFilter, setEditingFilter] = useState<CustomFilter | null>(null);
 
   const [newLabelName, setNewLabelName] = useState('');
-  const [newLabelColor, setNewLabelColor] = useState('#246FE0');
+  const [newLabelColor, setNewLabelColor] = useState('#1d4ed8');
+  const [labelError, setLabelError] = useState<string | null>(null);
   const [addingLabel, setAddingLabel] = useState(false);
+
+  const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
+  const [editLabelName, setEditLabelName] = useState('');
+  const [editLabelColor, setEditLabelColor] = useState('#1d4ed8');
 
   const handleCreateLabel = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLabelName.trim()) return;
-    addLabel(newLabelName, newLabelColor);
+    const clean = newLabelName.trim().replace(/^@/, '');
+    if (!clean) return;
+    if (data.labels.some((l) => l.name.toLowerCase() === clean.toLowerCase())) {
+      setLabelError('Ya existe una etiqueta con ese nombre.');
+      return;
+    }
+    addLabel(clean, newLabelColor);
     setNewLabelName('');
+    setLabelError(null);
     setAddingLabel(false);
+  };
+
+  const startEditLabel = (id: string, name: string, color: string) => {
+    setEditingLabelId(id);
+    setEditLabelName(name);
+    setEditLabelColor(color);
+  };
+
+  const saveEditLabel = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLabelId) return;
+    const clean = editLabelName.trim().replace(/^@/, '');
+    if (!clean) return;
+    const dup = data.labels.some(
+      (l) => l.id !== editingLabelId && l.name.toLowerCase() === clean.toLowerCase()
+    );
+    if (dup) {
+      pushToast('Ya existe otra etiqueta con ese nombre.');
+      return;
+    }
+    updateLabel(editingLabelId, { name: clean, color: editLabelColor });
+    setEditingLabelId(null);
   };
 
   return (
@@ -28,17 +72,34 @@ export const FiltersLabelsView: React.FC = () => {
         <div>
           <h1 className="view-title">Filtros y etiquetas</h1>
           <p className="view-subtitle">
-            Combina operadores <code>&amp;</code>, <code>|</code>, <code>!</code>, <code>()</code>,{' '}
-            <code>,</code> (múltiples listas) y comodines <code>*</code>.
+            Combina criterios con <code>&amp;</code>, <code>|</code>, <code>!</code>, paréntesis y
+            listas separadas por comas.
           </p>
         </div>
       </div>
 
       {/* Filtros */}
-      <section className="panel-card" style={{ marginBottom: 18 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <h2 style={{ margin: 0, fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-            <Filter size={16} color="var(--accent)" /> Filtros ({data.filters.length})
+      <section style={{ marginBottom: 28 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingBottom: 10,
+            borderBottom: '1px solid var(--border-subtle)',
+            marginBottom: 4,
+          }}
+        >
+          <h2
+            style={{
+              margin: 0,
+              fontSize: 'var(--text-heading)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <Filter size={16} color="var(--accent)" aria-hidden="true" /> Filtros ({data.filters.length})
           </h2>
           <button
             type="button"
@@ -49,11 +110,11 @@ export const FiltersLabelsView: React.FC = () => {
               setFilterModalOpen(true);
             }}
           >
-            <Plus size={14} /> Añadir filtro
+            <Plus size={14} aria-hidden="true" /> Añadir filtro
           </button>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div>
           {data.filters.map((f) => {
             const matchCount = evaluateFilterQuery(f.query, data).reduce(
               (sum, seg) => sum + seg.tasks.length,
@@ -63,37 +124,40 @@ export const FiltersLabelsView: React.FC = () => {
               <div
                 key={f.id}
                 className="task-row"
-                style={{ alignItems: 'center', padding: '10px 8px' }}
+                style={{ alignItems: 'center', padding: '11px 6px' }}
               >
-                <Filter size={16} color={f.color} style={{ flexShrink: 0 }} />
+                <Filter size={16} color={f.color} style={{ flexShrink: 0 }} aria-hidden="true" />
                 <div
                   className="task-row-body"
                   onClick={() => setNav({ kind: 'filter', filterId: f.id })}
                 >
                   <div className="task-row-title">{f.name}</div>
-                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)', fontFamily: 'ui-monospace, monospace' }}>
+                  <div
+                    className="mono-input"
+                    style={{ color: 'var(--text-tertiary)', marginTop: 2 }}
+                  >
                     {f.query}
                   </div>
                 </div>
-                <span className="nav-count" style={{ marginRight: 8 }}>
+                <span className="nav-count" style={{ marginRight: 6 }}>
                   {matchCount}
                 </span>
                 <button
                   type="button"
                   className="icon-btn sm"
-                  title="Favorito"
+                  aria-label="Marcar filtro como favorito"
                   onClick={() => updateFilter(f.id, { isFavorite: !f.isFavorite })}
                 >
                   <Star
-                    size={14}
-                    color={f.isFavorite ? '#EB8909' : 'var(--text-tertiary)'}
-                    fill={f.isFavorite ? '#EB8909' : 'none'}
+                    size={15}
+                    color={f.isFavorite ? 'var(--warning)' : 'var(--text-tertiary)'}
+                    fill={f.isFavorite ? 'var(--warning)' : 'none'}
                   />
                 </button>
                 <button
                   type="button"
                   className="icon-btn sm"
-                  title="Editar filtro"
+                  aria-label="Editar filtro"
                   onClick={() => {
                     setEditingFilter(f);
                     setFilterModalOpen(true);
@@ -104,7 +168,7 @@ export const FiltersLabelsView: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn sm"
-                  title="Eliminar filtro"
+                  aria-label="Eliminar filtro"
                   onClick={() => deleteFilter(f.id)}
                 >
                   <Trash2 size={14} />
@@ -116,26 +180,51 @@ export const FiltersLabelsView: React.FC = () => {
       </section>
 
       {/* Etiquetas */}
-      <section className="panel-card">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <h2 style={{ margin: 0, fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-            <Tag size={16} color="#246FE0" /> Etiquetas ({data.labels.length})
+      <section>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingBottom: 10,
+            borderBottom: '1px solid var(--border-subtle)',
+            marginBottom: 4,
+          }}
+        >
+          <h2
+            style={{
+              margin: 0,
+              fontSize: 'var(--text-heading)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <Tag size={16} color="var(--accent)" aria-hidden="true" /> Etiquetas ({data.labels.length})
           </h2>
           <button
             type="button"
             id="btn-add-label"
             className="btn btn-secondary btn-sm"
-            onClick={() => setAddingLabel((v) => !v)}
+            onClick={() => {
+              setAddingLabel((v) => !v);
+              setLabelError(null);
+            }}
           >
-            <Plus size={14} /> Añadir etiqueta
+            <Plus size={14} aria-hidden="true" /> Añadir etiqueta
           </button>
         </div>
 
         {addingLabel && (
           <form
             onSubmit={handleCreateLabel}
-            className="panel-card"
-            style={{ background: 'var(--bg-surface-muted)', marginBottom: 12, padding: 12 }}
+            style={{
+              padding: '12px 0',
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
           >
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <input
@@ -143,12 +232,16 @@ export const FiltersLabelsView: React.FC = () => {
                 className="input"
                 style={{ flex: 1, minWidth: 160 }}
                 value={newLabelName}
-                onChange={(e) => setNewLabelName(e.target.value)}
+                onChange={(e) => {
+                  setNewLabelName(e.target.value);
+                  setLabelError(null);
+                }}
                 placeholder="Nombre de la etiqueta (sin @)"
               />
               <select
                 className="select"
-                style={{ width: 150 }}
+                aria-label="Color de la etiqueta"
+                style={{ width: 160 }}
                 value={newLabelColor}
                 onChange={(e) => setNewLabelColor(e.target.value)}
               >
@@ -162,46 +255,97 @@ export const FiltersLabelsView: React.FC = () => {
                 Guardar
               </button>
             </div>
+            {labelError && <div className="form-error">{labelError}</div>}
           </form>
         )}
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div>
           {data.labels.map((l) => {
-            const count = data.tasks.filter(
-              (t) => !t.completed && t.labelIds.includes(l.id)
-            ).length;
+            const count = data.tasks.filter((t) => !t.completed && t.labelIds.includes(l.id)).length;
+            if (editingLabelId === l.id) {
+              return (
+                <form
+                  key={l.id}
+                  onSubmit={saveEditLabel}
+                  className="flat-row"
+                  style={{ flexWrap: 'wrap', gap: 8 }}
+                >
+                  <input
+                    autoFocus
+                    className="input"
+                    style={{ flex: 1, minWidth: 140 }}
+                    value={editLabelName}
+                    onChange={(e) => setEditLabelName(e.target.value)}
+                    aria-label="Nuevo nombre de etiqueta"
+                  />
+                  <select
+                    className="select"
+                    style={{ width: 150 }}
+                    aria-label="Nuevo color de etiqueta"
+                    value={editLabelColor}
+                    onChange={(e) => setEditLabelColor(e.target.value)}
+                  >
+                    {PROJECT_COLORS.map((c) => (
+                      <option key={c.hex} value={c.hex}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="submit" className="icon-btn sm" aria-label="Guardar cambios">
+                    <Check size={16} color="var(--success)" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    aria-label="Cancelar edición"
+                    onClick={() => setEditingLabelId(null)}
+                  >
+                    <X size={16} />
+                  </button>
+                </form>
+              );
+            }
+
             return (
               <div
                 key={l.id}
                 className="task-row"
-                style={{ alignItems: 'center', padding: '9px 8px' }}
+                style={{ alignItems: 'center', padding: '10px 6px' }}
               >
-                <Tag size={15} color={l.color} style={{ flexShrink: 0 }} />
+                <Tag size={15} color={l.color} style={{ flexShrink: 0 }} aria-hidden="true" />
                 <div
                   className="task-row-body"
                   onClick={() => setNav({ kind: 'label', labelId: l.id })}
                 >
                   <div className="task-row-title">@{l.name}</div>
                 </div>
-                <span className="nav-count" style={{ marginRight: 8 }}>
+                <span className="nav-count" style={{ marginRight: 6 }}>
                   {count}
                 </span>
                 <button
                   type="button"
                   className="icon-btn sm"
-                  title="Favorito"
+                  aria-label="Marcar etiqueta como favorita"
                   onClick={() => updateLabel(l.id, { isFavorite: !l.isFavorite })}
                 >
                   <Star
-                    size={14}
-                    color={l.isFavorite ? '#EB8909' : 'var(--text-tertiary)'}
-                    fill={l.isFavorite ? '#EB8909' : 'none'}
+                    size={15}
+                    color={l.isFavorite ? 'var(--warning)' : 'var(--text-tertiary)'}
+                    fill={l.isFavorite ? 'var(--warning)' : 'none'}
                   />
                 </button>
                 <button
                   type="button"
                   className="icon-btn sm"
-                  title="Eliminar etiqueta"
+                  aria-label="Editar etiqueta"
+                  onClick={() => startEditLabel(l.id, l.name, l.color)}
+                >
+                  <Pencil size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-label="Eliminar etiqueta"
                   onClick={() => deleteLabel(l.id)}
                 >
                   <Trash2 size={14} />

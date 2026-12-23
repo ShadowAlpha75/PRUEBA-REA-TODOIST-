@@ -1,123 +1,287 @@
-import React from 'react';
-import { Keyboard, RotateCcw, Settings, X } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Download, Keyboard, RotateCcw, Settings, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ThemeMode } from '../types/models';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { SPRING_UI } from '../lib/physics';
+import type { ThemeMode } from '../types/models';
+
+const isMac =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
 export const SettingsModal: React.FC = () => {
-  const { data, settingsModalOpen, setSettingsModalOpen, updateSettings, resetDemoData } = useApp();
+  const {
+    data,
+    settingsModalOpen,
+    setSettingsModalOpen,
+    updateSettings,
+    resetDemoData,
+    isInstalledPwa,
+    setInstallModalOpen,
+    pushEscapeHandler,
+  } = useApp();
+  const cardRef = useRef<HTMLDivElement>(null);
 
-  if (!settingsModalOpen) return null;
+  useFocusTrap(cardRef, settingsModalOpen);
+
+  useEffect(() => {
+    if (!settingsModalOpen) return undefined;
+    return pushEscapeHandler(() => setSettingsModalOpen(false));
+  }, [settingsModalOpen, setSettingsModalOpen, pushEscapeHandler]);
+
+  const modKey = isMac ? '⌘' : 'Ctrl';
 
   return (
-    <div
-      className="modal-overlay"
-      onClick={() => setSettingsModalOpen(false)}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Ajustes de Tasks Done"
-    >
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <h2 className="modal-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Settings size={17} /> Ajustes
-          </h2>
-          <button type="button" className="icon-btn sm" onClick={() => setSettingsModalOpen(false)}>
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="modal-body">
-          <div className="field">
-            <label htmlFor="settings-display-name">Nombre visible</label>
-            <input
-              id="settings-display-name"
-              className="input"
-              value={data.settings.displayName}
-              onChange={(e) => updateSettings({ displayName: e.target.value })}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="settings-theme">Tema visual</label>
-            <select
-              id="settings-theme"
-              className="select"
-              value={data.settings.theme}
-              onChange={(e) => updateSettings({ theme: e.target.value as ThemeMode })}
-            >
-              <option value="light">Claro</option>
-              <option value="dark">Oscuro</option>
-              <option value="system">Automático según el sistema</option>
-            </select>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="field">
-              <label>Meta diaria de tareas</label>
-              <input
-                type="number"
-                min={0}
-                max={50}
-                className="input"
-                value={data.settings.dailyGoal}
-                onChange={(e) => updateSettings({ dailyGoal: Math.max(0, Number(e.target.value)) })}
-              />
+    <AnimatePresence>
+      {settingsModalOpen && (
+        <motion.div
+          className="modal-overlay"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={() => setSettingsModalOpen(false)}
+        >
+          <motion.div
+            ref={cardRef}
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Ajustes de Tasks Done"
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 6 }}
+            transition={SPRING_UI}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2
+                className="modal-title"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
+              >
+                <Settings size={17} aria-hidden="true" /> Ajustes
+              </h2>
+              <button
+                type="button"
+                className="icon-btn sm"
+                aria-label="Cerrar ajustes"
+                onClick={() => setSettingsModalOpen(false)}
+              >
+                <X size={16} />
+              </button>
             </div>
-            <div className="field">
-              <label>Meta semanal de tareas</label>
-              <input
-                type="number"
-                min={0}
-                max={250}
-                className="input"
-                value={data.settings.weeklyGoal}
-                onChange={(e) => updateSettings({ weeklyGoal: Math.max(0, Number(e.target.value)) })}
-              />
-            </div>
-          </div>
 
-          <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, cursor: 'pointer' }}>
-            <span style={{ fontSize: 13 }}>Celebraciones al cumplir metas</span>
-            <input
-              type="checkbox"
-              checked={data.settings.celebrationsEnabled}
-              onChange={(e) => updateSettings({ celebrationsEnabled: e.target.checked })}
-            />
-          </label>
+            <div className="modal-body">
+              <div className="field">
+                <label htmlFor="settings-display-name">Nombre visible</label>
+                <input
+                  id="settings-display-name"
+                  data-autofocus
+                  className="input"
+                  value={data.settings.displayName}
+                  onChange={(e) => updateSettings({ displayName: e.target.value })}
+                />
+              </div>
 
-          <div className="panel-card" style={{ padding: 12, marginBottom: 14 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Keyboard size={14} /> Atajos de teclado
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', rowGap: 6, fontSize: 12.5, color: 'var(--text-secondary)' }}>
-              <span>Añadir tarea rápida</span>
-              <span className="kbd">Q</span>
-              <span>Búsqueda global</span>
-              <span className="kbd">⌘/Ctrl + K</span>
-              <span>Cerrar modal o panel</span>
-              <span className="kbd">Esc</span>
-              <span>En Quick Add: prioridad / proyecto / etiqueta</span>
-              <span><code>p1</code> · <code>#</code> · <code>@</code></span>
-            </div>
-          </div>
+              <div className="field">
+                <label htmlFor="settings-theme">Tema visual</label>
+                <select
+                  id="settings-theme"
+                  className="select"
+                  value={data.settings.theme}
+                  onChange={(e) => updateSettings({ theme: e.target.value as ThemeMode })}
+                >
+                  <option value="light">Claro</option>
+                  <option value="dark">Oscuro</option>
+                  <option value="system">Automático según el sistema</option>
+                </select>
+              </div>
 
-          <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              Restablecer los datos locales de ejemplo
-            </span>
-            <button
-              type="button"
-              className="btn btn-danger btn-sm"
-              onClick={() => {
-                resetDemoData();
-                setSettingsModalOpen(false);
-              }}
-            >
-              <RotateCcw size={13} /> Restablecer demo
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+              <div className="form-grid-2">
+                <div className="field">
+                  <label htmlFor="settings-daily-goal">Meta diaria de tareas</label>
+                  <input
+                    id="settings-daily-goal"
+                    type="number"
+                    min={0}
+                    max={50}
+                    className="input"
+                    value={data.settings.dailyGoal}
+                    onChange={(e) =>
+                      updateSettings({ dailyGoal: Math.max(0, Number(e.target.value)) })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="settings-weekly-goal">Meta semanal de tareas</label>
+                  <input
+                    id="settings-weekly-goal"
+                    type="number"
+                    min={0}
+                    max={250}
+                    className="input"
+                    value={data.settings.weeklyGoal}
+                    onChange={(e) =>
+                      updateSettings({ weeklyGoal: Math.max(0, Number(e.target.value)) })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 6, marginBottom: 12 }}>
+                <div className="toggle-row">
+                  <div className="toggle-row-text">
+                    <span className="toggle-row-title">Celebraciones al cumplir metas</span>
+                    <span className="toggle-row-desc">Aviso positivo al alcanzar la meta diaria.</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={data.settings.celebrationsEnabled}
+                    aria-label="Celebraciones al cumplir metas"
+                    className="toggle-switch"
+                    onClick={() =>
+                      updateSettings({ celebrationsEnabled: !data.settings.celebrationsEnabled })
+                    }
+                  >
+                    <span className="toggle-switch-thumb" />
+                  </button>
+                </div>
+
+                <div className="toggle-row">
+                  <div className="toggle-row-text">
+                    <span className="toggle-row-title">Sonido sutil al completar</span>
+                    <span className="toggle-row-desc">Tono breve opcional al marcar una tarea.</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={data.settings.soundEnabled}
+                    aria-label="Sonido sutil al completar"
+                    className="toggle-switch"
+                    onClick={() => updateSettings({ soundEnabled: !data.settings.soundEnabled })}
+                  >
+                    <span className="toggle-switch-thumb" />
+                  </button>
+                </div>
+
+                <div className="toggle-row">
+                  <div className="toggle-row-text">
+                    <span className="toggle-row-title">Respuesta háptica</span>
+                    <span className="toggle-row-desc">Vibración ligera en móviles compatibles.</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={data.settings.hapticsEnabled}
+                    aria-label="Respuesta háptica"
+                    className="toggle-switch"
+                    onClick={() => updateSettings({ hapticsEnabled: !data.settings.hapticsEnabled })}
+                  >
+                    <span className="toggle-switch-thumb" />
+                  </button>
+                </div>
+              </div>
+
+              {!isInstalledPwa && (
+                <div
+                  className="flat-row"
+                  style={{
+                    borderTop: '1px solid var(--border-subtle)',
+                    marginBottom: 10,
+                    paddingTop: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600 }}>Instalar Tasks Done</div>
+                    <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                      Añádela al escritorio o pantalla de inicio con modo sin conexión.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      setSettingsModalOpen(false);
+                      setInstallModalOpen(true);
+                    }}
+                  >
+                    <Download size={14} aria-hidden="true" /> Instalar
+                  </button>
+                </div>
+              )}
+
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14, marginBottom: 14 }}>
+                <div
+                  style={{
+                    fontSize: 'var(--text-sm)',
+                    fontWeight: 700,
+                    marginBottom: 10,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Keyboard size={15} aria-hidden="true" /> Atajos de teclado
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr auto',
+                    rowGap: 8,
+                    fontSize: 'var(--text-sm)',
+                    color: 'var(--text-secondary)',
+                    alignItems: 'center',
+                  }}
+                >
+                  <span>Añadir tarea rápida</span>
+                  <span className="kbd">Q</span>
+                  <span>Búsqueda global</span>
+                  <span className="kbd">{modKey}+K</span>
+                  <span>Deshacer última acción</span>
+                  <span className="kbd">{modKey}+Z</span>
+                  <span>Mover foco entre tareas</span>
+                  <span className="kbd">J / K</span>
+                  <span>Completar tarea enfocada</span>
+                  <span className="kbd">X</span>
+                  <span>Cambiar prioridad</span>
+                  <span className="kbd">1 - 4</span>
+                  <span>Posponer para hoy</span>
+                  <span className="kbd">T</span>
+                  <span>Cerrar capa superior</span>
+                  <span className="kbd">Esc</span>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  borderTop: '1px solid var(--border-subtle)',
+                  paddingTop: 14,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                  Restablecer los datos locales de ejemplo
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={() => {
+                    setSettingsModalOpen(false);
+                    resetDemoData();
+                  }}
+                >
+                  <RotateCcw size={14} aria-hidden="true" /> Restablecer demo
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

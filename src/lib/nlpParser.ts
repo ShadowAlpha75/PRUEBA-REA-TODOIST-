@@ -52,78 +52,28 @@ export interface ParsedQuickAdd {
 }
 
 const MONTH_MAP: Record<string, number> = {
-  ene: 0,
-  enero: 0,
-  jan: 0,
-  january: 0,
-  feb: 1,
-  febrero: 1,
-  february: 1,
-  mar: 2,
-  marzo: 2,
-  march: 2,
-  abr: 3,
-  abril: 3,
-  apr: 3,
-  april: 3,
-  may: 4,
-  mayo: 4,
-  jun: 5,
-  junio: 5,
-  june: 5,
-  jul: 6,
-  julio: 6,
-  july: 6,
-  ago: 7,
-  agosto: 7,
-  aug: 7,
-  august: 7,
-  sep: 8,
-  sept: 8,
-  septiembre: 8,
-  set: 8,
-  setiembre: 8,
-  oct: 9,
-  octubre: 9,
-  october: 9,
-  nov: 10,
-  noviembre: 10,
-  november: 10,
-  dic: 11,
-  diciembre: 11,
-  dec: 11,
-  december: 11,
+  ene: 0, enero: 0, jan: 0, january: 0,
+  feb: 1, febrero: 1, february: 1,
+  mar: 2, marzo: 2, march: 2,
+  abr: 3, abril: 3, apr: 3, april: 3,
+  may: 4, mayo: 4,
+  jun: 5, junio: 5, june: 5,
+  jul: 6, julio: 6, july: 6,
+  ago: 7, agosto: 7, aug: 7, august: 7,
+  sep: 8, sept: 8, septiembre: 8, set: 8, setiembre: 8,
+  oct: 9, octubre: 9, october: 9,
+  nov: 10, noviembre: 10, november: 10,
+  dic: 11, diciembre: 11, dec: 11, december: 11,
 };
 
 const WEEKDAY_MAP: Record<string, number> = {
-  domingo: 0,
-  dom: 0,
-  sunday: 0,
-  sun: 0,
-  lunes: 1,
-  lun: 1,
-  monday: 1,
-  mon: 1,
-  martes: 2,
-  mar: 2,
-  tuesday: 2,
-  tue: 2,
-  miercoles: 3,
-  mie: 3,
-  wednesday: 3,
-  wed: 3,
-  jueves: 4,
-  jue: 4,
-  thursday: 4,
-  thu: 4,
-  viernes: 5,
-  vie: 5,
-  friday: 5,
-  fri: 5,
-  sabado: 6,
-  sab: 6,
-  saturday: 6,
-  sat: 6,
+  domingo: 0, dom: 0, sunday: 0, sun: 0,
+  lunes: 1, lun: 1, monday: 1, mon: 1,
+  martes: 2, mar: 2, tuesday: 2, tue: 2,
+  miercoles: 3, mie: 3, wednesday: 3, wed: 3,
+  jueves: 4, jue: 4, thursday: 4, thu: 4,
+  viernes: 5, vie: 5, friday: 5, fri: 5,
+  sabado: 6, sab: 6, saturday: 6, sat: 6,
 };
 
 const WEEKDAY_NAMES_ES = [
@@ -148,11 +98,6 @@ function rangesOverlap(aStart: number, aEnd: number, used: [number, number][]): 
   return used.some(([uStart, uEnd]) => aStart < uEnd && aEnd > uStart);
 }
 
-/**
- * Calcula la siguiente fecha para un día de la semana.
- * Si isNext es true ("próximo lunes"), sigue la regla oficial de Todoist:
- * si el día aún no ha pasado esta semana, salta a la semana siguiente.
- */
 function resolveWeekday(targetDay: number, now: Date, isNext: boolean): string {
   const todayStr = getTodayStr(now);
   const currentDay = now.getDay();
@@ -164,9 +109,6 @@ function resolveWeekday(targetDay: number, now: Date, isNext: boolean): string {
   return addDays(todayStr, diff);
 }
 
-/**
- * Parsea una fecha suelta (usada también para plazos `{28 feb}` y el motor de filtros).
- */
 export function parseSingleDateExpression(expr: string, now: Date = new Date()): string | null {
   const clean = normalizeToken(expr);
   const today = getTodayStr(now);
@@ -194,14 +136,12 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
     return toDateStr(d);
   }
 
-  // ISO YYYY-MM-DD
   const isoMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (isoMatch) {
     const [, y, m, d] = isoMatch;
     return toDateStr(new Date(Number(y), Number(m) - 1, Number(d)));
   }
 
-  // DD/MM o DD/MM/YYYY
   const slashMatch = clean.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
   if (slashMatch) {
     const day = Number(slashMatch[1]);
@@ -215,17 +155,12 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
     return toDateStr(candidate);
   }
 
-  // "en N días" / "in N days" / "+N días" / "N días"
   const relMatch = clean.match(/^(?:en\s+|in\s+|\+)?(-?\d+)\s*(?:dias?|days?|d)$/);
-  if (relMatch) {
-    return addDays(today, Number(relMatch[1]));
-  }
-  const relWeekMatch = clean.match(/^(?:en\s+|in\s+|\+)?(-?\d+)\s*(?:semanas?|weeks?)$/);
-  if (relWeekMatch) {
-    return addDays(today, Number(relWeekMatch[1]) * 7);
-  }
+  if (relMatch) return addDays(today, Number(relMatch[1]));
 
-  // "DD mes" (ej. "28 feb", "31 de diciembre")
+  const relWeekMatch = clean.match(/^(?:en\s+|in\s+|\+)?(-?\d+)\s*(?:semanas?|weeks?)$/);
+  if (relWeekMatch) return addDays(today, Number(relWeekMatch[1]) * 7);
+
   const dmyMatch = clean.match(/^(\d{1,2})\s+(?:de\s+)?([a-z]+)(?:\s+(?:de\s+)?(\d{4}))?$/);
   if (dmyMatch && MONTH_MAP[dmyMatch[2]] !== undefined) {
     const day = Number(dmyMatch[1]);
@@ -238,7 +173,6 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
     return toDateStr(candidate);
   }
 
-  // "mes DD" (ej. "Jan 27", "Feb 28 2027")
   const mdyMatch = clean.match(/^([a-z]+)\s+(\d{1,2})(?:\s+(\d{4}))?$/);
   if (mdyMatch && MONTH_MAP[mdyMatch[1]] !== undefined) {
     const month = MONTH_MAP[mdyMatch[1]];
@@ -251,7 +185,6 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
     return toDateStr(candidate);
   }
 
-  // Días de la semana ("próximo lunes" / "viernes")
   const wdMatch = clean.match(/^(?:(proximo|next|el|este)\s+)?([a-z]+)$/);
   if (wdMatch && WEEKDAY_MAP[wdMatch[2]] !== undefined) {
     const isNext = wdMatch[1] === 'proximo' || wdMatch[1] === 'next';
@@ -261,9 +194,6 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
   return null;
 }
 
-/**
- * Calcula la siguiente ocurrencia al completar una tarea recurrente.
- */
 export function computeNextRecurrenceDate(
   fromDateStr: string | null,
   rule: RecurrenceRule,
@@ -325,6 +255,65 @@ export function formatTime24(hour: number, minute: number, meridiem?: string): s
     return null;
   }
   return `${pad2(h)}:${pad2(m)}`;
+}
+
+/**
+ * Busca coincidencia greedy más larga contra nombres con espacios después de `#` o `/`.
+ */
+function matchGreedyNamedEntity<T extends { name: string }>(
+  input: string,
+  symbol: '#' | '/',
+  items: T[]
+): Array<{ item: T; start: number; end: number; raw: string }> {
+  const results: Array<{ item: T; start: number; end: number; raw: string }> = [];
+  const normInput = stripAccents(input).toLowerCase();
+  const sorted = [...items].sort((a, b) => b.name.length - a.name.length);
+
+  for (let i = 0; i < input.length; i++) {
+    if (input[i] !== symbol) continue;
+    if (i > 0 && !/\s/.test(input[i - 1])) continue;
+
+    // Primero probar coincidencia greedy directa con espacios reales (ej. "#Lanzamiento Q1")
+    let matched = false;
+    for (const item of sorted) {
+      const target = normalizeToken(item.name);
+      if (!target) continue;
+      const slice = normInput.slice(i + 1, i + 1 + target.length);
+      const afterIdx = i + 1 + target.length;
+      const atBoundary = afterIdx >= input.length || /[\s,;.)]/.test(input[afterIdx]);
+      if (slice === target && atBoundary) {
+        results.push({
+          item,
+          start: i,
+          end: afterIdx,
+          raw: input.slice(i, afterIdx),
+        });
+        i = afterIdx - 1;
+        matched = true;
+        break;
+      }
+    }
+    if (matched) continue;
+
+    // Luego probar sintaxis con backslash escapado (ej. "#Lanzamiento\ Q1")
+    const rest = input.slice(i + 1);
+    const escMatch = rest.match(/^((?:\\\s|[^\s])+)/);
+    if (escMatch) {
+      const rawToken = escMatch[1];
+      const decoded = normalizeToken(rawToken.replace(/\\ /g, ' '));
+      const found = sorted.find((it) => normalizeToken(it.name) === decoded);
+      if (found) {
+        results.push({
+          item: found,
+          start: i,
+          end: i + 1 + rawToken.length,
+          raw: input.slice(i, i + 1 + rawToken.length),
+        });
+        i += rawToken.length;
+      }
+    }
+  }
+  return results;
 }
 
 export function parseQuickAddInput(
@@ -392,41 +381,23 @@ export function parseQuickAddInput(
     });
   }
 
-  // 3. Proyecto #Nombre o #Mi\ Proyecto (soporta escape con backslash)
-  const projectRegex = /(?:^|\s)#((?:\\\s|[^\s])+)/g;
-  for (const m of input.matchAll(projectRegex)) {
-    const full = m[0];
-    const tokenText = `#${m[1]}`;
-    const start = (m.index ?? 0) + (full.length - tokenText.length);
-    const projName = m[1].replace(/\\ /g, ' ');
-    const found = context.projects.find(
-      (p) => !p.archived && normalizeToken(p.name) === normalizeToken(projName)
-    );
-    if (found) {
-      registerToken('project', start, start + tokenText.length, tokenText, `#${found.name}`, () => {
-        projectId = found.id;
-      });
-    }
+  // 3. Proyecto #Nombre (greedy con espacios o backslash)
+  const activeProjects = context.projects.filter((p) => !p.archived);
+  for (const hit of matchGreedyNamedEntity(input, '#', activeProjects)) {
+    registerToken('project', hit.start, hit.end, hit.raw, `#${hit.item.name}`, () => {
+      projectId = hit.item.id;
+    });
   }
 
-  // 4. Sección /Nombre (soporta escape con backslash)
-  const sectionRegex = /(?:^|\s)\/((?:\\\s|[^\s])+)/g;
-  for (const m of input.matchAll(sectionRegex)) {
-    const full = m[0];
-    const tokenText = `/${m[1]}`;
-    const start = (m.index ?? 0) + (full.length - tokenText.length);
-    const secName = m[1].replace(/\\ /g, ' ');
-    const found = context.sections.find(
-      (s) =>
-        normalizeToken(s.name) === normalizeToken(secName) &&
-        (!projectId || s.projectId === projectId)
-    );
-    if (found) {
-      registerToken('section', start, start + tokenText.length, tokenText, `/${found.name}`, () => {
-        sectionId = found.id;
-        if (!projectId) projectId = found.projectId;
-      });
-    }
+  // 4. Sección /Nombre (greedy con espacios o backslash)
+  const candidateSections = projectId
+    ? context.sections.filter((s) => s.projectId === projectId)
+    : context.sections;
+  for (const hit of matchGreedyNamedEntity(input, '/', candidateSections)) {
+    registerToken('section', hit.start, hit.end, hit.raw, `/${hit.item.name}`, () => {
+      sectionId = hit.item.id;
+      if (!projectId) projectId = hit.item.projectId;
+    });
   }
 
   // 5. Etiquetas @nombre
@@ -453,7 +424,7 @@ export function parseQuickAddInput(
     );
   }
 
-  // 6. Duración: "durante 1h 30m", "durante 45 min", "for 2h", "[45m]"
+  // 6. Duración: "durante 1h 30m", "durante 45 min", "for 2h", "[1h 30m]", "[45m]"
   const durationPatterns: RegExp[] = [
     /(?:^|\s)((?:durante|por|for)\s+(\d+)\s*(?:h|hr|hrs|horas?|hours?)(?:\s*(?:y\s+)?(\d+)\s*(?:m|min|mins|minutos?|minutes?))?)(?=\s|$)/gi,
     /(?:^|\s)((?:durante|por|for)\s+(\d+)\s*(?:m|min|mins|minutos?|minutes?))(?=\s|$)/gi,
@@ -461,7 +432,6 @@ export function parseQuickAddInput(
     /(?:^|\s)(\[(\d+)\s*(?:m|min|mins|minutos?)\])(?=\s|$)/gi,
   ];
 
-  // Pattern 1: horas (+ minutos opcionales)
   for (const m of input.matchAll(durationPatterns[0])) {
     const full = m[0];
     const raw = m[1];
@@ -473,7 +443,6 @@ export function parseQuickAddInput(
       });
     }
   }
-  // Pattern 2: solo minutos
   for (const m of input.matchAll(durationPatterns[1])) {
     const full = m[0];
     const raw = m[1];
@@ -485,7 +454,6 @@ export function parseQuickAddInput(
       });
     }
   }
-  // Pattern 3: [1h 30m] o [2h]
   for (const m of input.matchAll(durationPatterns[2])) {
     const full = m[0];
     const raw = m[1];
@@ -497,7 +465,6 @@ export function parseQuickAddInput(
       });
     }
   }
-  // Pattern 4: [45m]
   for (const m of input.matchAll(durationPatterns[3])) {
     const full = m[0];
     const raw = m[1];
@@ -601,7 +568,7 @@ export function parseQuickAddInput(
     }
   }
 
-  // 8. Fechas únicas (ordenadas de expresiones más largas a más cortas)
+  // 8. Fechas únicas
   const dateSpecs: {
     regex: RegExp;
     resolve: (m: RegExpMatchArray) => string | null;
@@ -651,13 +618,37 @@ export function parseQuickAddInput(
     dueDate = recurrenceDefaultDate;
   }
 
-  // 9. Horas: "a las 16:00", "at 9:30", "16:00", "9am", "6 pm", "por la mañana/tarde/noche"
+  // 9. Horas ligadas a "de la mañana/tarde/noche" (ej. "a las 3 de la tarde" -> 15:00)
+  const spanishPeriodHourRegex =
+    /(?:^|\s)((?:a\s+las?\s+)(\d{1,2})(?::(\d{2}))?\s+de\s+la\s+(manana|tarde|noche|madrugada))(?=\s|$)/gi;
+  for (const m of normInput.matchAll(spanishPeriodHourRegex)) {
+    const full = m[0];
+    const rawNorm = m[1];
+    const start = (m.index ?? 0) + (full.length - rawNorm.length);
+    const raw = input.slice(start, start + rawNorm.length);
+    let hour = Number(m[2]);
+    const min = Number(m[3] || 0);
+    const period = m[4].toLowerCase();
+    if (period === 'tarde' || period === 'noche') {
+      if (hour >= 1 && hour < 12) hour += 12;
+    } else if (period === 'madrugada' && hour === 12) {
+      hour = 0;
+    }
+    const formatted = formatTime24(hour, min);
+    if (formatted) {
+      registerToken('time', start, start + raw.length, raw, formatted, () => {
+        dueTime = formatted;
+      });
+    }
+  }
+
+  // 10. Horas explícitas: "a las 16:00", "at 9:30", "16:00", "9am", "6 pm"
   const explicitTimeRegex =
-    /(?:^|\s)((?:a\s+las\s+|at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)(?=\s|$)/gi;
+    /(?:^|\s)((?:a\s+las?\s+|at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)(?=\s|$)/gi;
   for (const m of normInput.matchAll(explicitTimeRegex)) {
     const full = m[0];
     const rawNorm = m[1];
-    const hasPrefix = /^(?:a\s+las|at)\s+/i.test(rawNorm);
+    const hasPrefix = /^(?:a\s+las?|at)\s+/i.test(rawNorm);
     const hasColon = m[3] !== undefined;
     const hasMeridiem = m[4] !== undefined;
     if (!hasPrefix && !hasColon && !hasMeridiem) continue;
@@ -672,6 +663,7 @@ export function parseQuickAddInput(
     }
   }
 
+  // 11. Franjas sueltas ("por la mañana" -> 09:00, "por la tarde" -> 16:00, "por la noche" -> 20:00)
   const periodRegex =
     /(?:^|\s)((?:por\s+la|in\s+the)\s+(manana|tarde|noche|morning|afternoon|evening))(?=\s|$)/gi;
   for (const m of normInput.matchAll(periodRegex)) {
@@ -683,9 +675,11 @@ export function parseQuickAddInput(
     const t =
       period === 'manana' || period === 'morning'
         ? '09:00'
-        : period === 'tarde' || period === 'afternoon'
-          ? '12:00'
-          : '19:00';
+        : period === 'tarde'
+          ? '16:00'
+          : period === 'afternoon'
+            ? '15:00'
+            : '20:00';
     registerToken('time', start, start + raw.length, raw, t, () => {
       dueTime = t;
     });
@@ -704,17 +698,14 @@ export function parseQuickAddInput(
   cleanTitle += input.slice(cursor);
   cleanTitle = cleanTitle.replace(/\s+/g, ' ').trim();
 
-  // Ordenar tokens por posición en el texto
   tokens.sort((a, b) => a.start - b.start);
 
-  // Si se estableció hora sin fecha, asignar hoy (o mañana si la hora ya pasó)
   if (dueTime && !dueDate && !recurrence) {
     const [hh, mm] = (dueTime as string).split(':').map(Number);
     const nowMins = now.getHours() * 60 + now.getMinutes();
     dueDate = hh * 60 + mm < nowMins ? addDays(today, 1) : today;
   }
 
-  // Evitar fecha inconsistente al parsear un plazo aislado
   if (dueDate && parseLocalDate(dueDate).toString() === 'Invalid Date') {
     dueDate = null;
   }

@@ -15,7 +15,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
     {
       id: 'inbox',
       name: 'Buzón',
-      color: '#246FE0',
+      color: '#1d4ed8',
       icon: 'inbox',
       parentId: null,
       isFavorite: false,
@@ -31,7 +31,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
     {
       id: 'proj_personal',
       name: 'Personal',
-      color: '#299438',
+      color: '#047857',
       icon: 'home',
       parentId: null,
       isFavorite: true,
@@ -47,7 +47,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
     {
       id: 'proj_work',
       name: 'Trabajo',
-      color: '#D1453B',
+      color: '#c9382e',
       icon: 'briefcase',
       parentId: null,
       isFavorite: true,
@@ -63,7 +63,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
     {
       id: 'proj_launch',
       name: 'Lanzamiento Q1',
-      color: '#EB8909',
+      color: '#b45309',
       icon: 'rocket',
       parentId: 'proj_work',
       isFavorite: false,
@@ -79,7 +79,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
     {
       id: 'proj_study',
       name: 'Estudios',
-      color: '#6E56CF',
+      color: '#0e7490',
       icon: 'book',
       parentId: null,
       isFavorite: false,
@@ -138,11 +138,11 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
   ];
 
   const labels = [
-    { id: 'lbl_urgente', name: 'urgente', color: '#D1453B', isFavorite: true, order: 0 },
-    { id: 'lbl_llamada', name: 'llamada', color: '#299438', isFavorite: false, order: 1 },
-    { id: 'lbl_correo', name: 'correo', color: '#246FE0', isFavorite: false, order: 2 },
-    { id: 'lbl_esperando', name: 'esperando', color: '#EB8909', isFavorite: true, order: 3 },
-    { id: 'lbl_enfoque', name: 'enfoque', color: '#158FAD', isFavorite: false, order: 4 },
+    { id: 'lbl_urgente', name: 'urgente', color: '#c9382e', isFavorite: true, order: 0 },
+    { id: 'lbl_llamada', name: 'llamada', color: '#047857', isFavorite: false, order: 1 },
+    { id: 'lbl_correo', name: 'correo', color: '#1d4ed8', isFavorite: false, order: 2 },
+    { id: 'lbl_esperando', name: 'esperando', color: '#b45309', isFavorite: true, order: 3 },
+    { id: 'lbl_enfoque', name: 'enfoque', color: '#0e7490', isFavorite: false, order: 4 },
   ];
 
   const filters = [
@@ -151,7 +151,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       name: 'Matriz de Eisenhower',
       query: 'p1, p2, p3, p4',
       description: 'Cuatro listas separadas por prioridad para decidir qué hacer primero, programar o delegar.',
-      color: '#D1453B',
+      color: '#c9382e',
       isFavorite: true,
       order: 0,
     },
@@ -160,7 +160,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       name: 'Hoy urgentes',
       query: '(hoy | vencidas) & (p1 | p2)',
       description: 'Tareas críticas (P1 y P2) vencidas o programadas para hoy.',
-      color: '#EB8909',
+      color: '#b45309',
       isFavorite: true,
       order: 1,
     },
@@ -169,7 +169,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       name: 'Esperando respuesta',
       query: '@esperando | @correo',
       description: 'Seguimiento de correos enviados y bloqueos externos.',
-      color: '#246FE0',
+      color: '#1d4ed8',
       isFavorite: false,
       order: 2,
     },
@@ -178,14 +178,13 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       name: 'Sin programar',
       query: 'sin fecha & !subtarea',
       description: 'Tareas principales sin fecha asignada para planificar en tu calendario.',
-      color: '#808080',
+      color: '#52525b',
       isFavorite: false,
       order: 3,
     },
   ];
 
   const tasks = [
-    // Vencida
     {
       id: 'task_1',
       title: 'Enviar presupuesto actualizado al cliente',
@@ -224,7 +223,6 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       createdAt: isoAt(d(-4), 10, 0),
       updatedAt: isoAt(d(-1), 16, 20),
     },
-    // Hoy con time blocking
     {
       id: 'task_2',
       title: 'Revisión semanal de prioridades',
@@ -279,7 +277,6 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       createdAt: isoAt(d(-5), 11, 0),
       updatedAt: isoAt(today, 8, 30),
     },
-    // Subtareas de task_3
     {
       id: 'task_3_sub1',
       title: 'Exportar métricas de retención y conversión',
@@ -372,7 +369,6 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       createdAt: isoAt(d(-10), 19, 0),
       updatedAt: isoAt(d(-1), 20, 0),
     },
-    // Mañana
     {
       id: 'task_6',
       title: 'Comprar regalo de cumpleaños de Marta',
@@ -396,11 +392,10 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       createdAt: isoAt(d(-3), 17, 0),
       updatedAt: isoAt(d(-3), 17, 0),
     },
-    // Próximos días (2-7)
     {
       id: 'task_7',
-      title: 'Configurar dominio en Vercel y variables Firebase',
-      description: 'Añadir VITE_FIREBASE_* y comprobar dominio autorizado en Auth.',
+      title: 'Configurar dominio en Vercel y variables de entorno',
+      description: 'Añadir claves del proyecto en la nube y comprobar dominio autorizado.',
       projectId: 'proj_launch',
       sectionId: 'sec_launch_plan',
       parentId: null,
@@ -466,7 +461,6 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       createdAt: isoAt(d(-1), 15, 0),
       updatedAt: isoAt(d(-1), 15, 0),
     },
-    // Futura (8+ días)
     {
       id: 'task_10',
       title: 'Renovar seguro del hogar y comparar tarifas',
@@ -490,7 +484,6 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       createdAt: isoAt(d(-6), 11, 0),
       updatedAt: isoAt(d(-6), 11, 0),
     },
-    // Sin fecha (aparecen en Buzón y panel Planificar del Calendario)
     {
       id: 'task_11',
       title: 'Organizar carpetas de respaldos en Google Drive',
@@ -537,10 +530,9 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       createdAt: isoAt(today, 8, 10),
       updatedAt: isoAt(today, 8, 10),
     },
-    // Tareas completadas recientes para poblar Productividad y Reportes desde el primer uso
     {
       id: 'task_done_1',
-      title: 'Definir esquema de seguridad en Firestore',
+      title: 'Definir esquema de seguridad de datos',
       description: '',
       projectId: 'proj_work',
       sectionId: 'sec_work_review',
@@ -724,6 +716,17 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
     },
   ];
 
+  const completions = tasks
+    .filter((t) => t.completed && t.completedAt)
+    .map((t, idx) => ({
+      id: `cmp_${idx + 1}`,
+      taskId: t.id,
+      projectId: t.projectId,
+      completedAt: t.completedAt!,
+      karmaDelta: 6 + (t.labelIds.length > 0 ? 2 : 0),
+      isRecurring: Boolean(t.recurrence),
+    }));
+
   const activity = [
     {
       id: 'act_1',
@@ -747,7 +750,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       id: 'act_3',
       type: 'task_completed' as const,
       taskId: 'task_done_1',
-      taskTitle: 'Definir esquema de seguridad en Firestore',
+      taskTitle: 'Definir esquema de seguridad de datos',
       projectId: 'proj_work',
       projectName: 'Trabajo',
       timestamp: isoAt(today, 9, 0),
@@ -851,6 +854,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
     labels,
     filters,
     activity,
+    completions,
     settings: {
       displayName: 'Mi espacio',
       dailyGoal: 5,
@@ -861,9 +865,11 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       daysOff: [0, 6],
       vacationMode: false,
       celebrationsEnabled: true,
-      currentDailyStreak: 3,
+      soundEnabled: false,
+      hapticsEnabled: true,
+      currentDailyStreak: 0,
       longestDailyStreak: 12,
-      currentWeeklyStreak: 2,
+      currentWeeklyStreak: 0,
       longestWeeklyStreak: 6,
       theme: 'light',
       googleDrive: {

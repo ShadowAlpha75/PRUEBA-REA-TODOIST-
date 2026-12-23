@@ -4,6 +4,7 @@ import type {
   Task,
   WorkspaceData,
 } from '../types/models';
+import { toLocalDateFromIso } from '../lib/dateUtils';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'Tasks Done';
@@ -16,6 +17,16 @@ export interface DriveFileEntry {
   webViewLink?: string;
   modifiedTime?: string;
 }
+
+export const DRIVE_KIND_LABELS_ES: Record<DriveFileKind, string> = {
+  doc: 'Documento',
+  sheet: 'Hoja de cálculo',
+  slide: 'Presentación',
+  form: 'Formulario',
+  pdf: 'PDF',
+  folder: 'Carpeta',
+  file: 'Archivo',
+};
 
 export interface SheetExportField {
   key:
@@ -53,22 +64,40 @@ export const SHEET_EXPORT_FIELDS: SheetExportField[] = [
   { key: 'completedAt', label: 'Completada' },
 ];
 
+/**
+ * Permite únicamente URLs http/https válidas para evitar XSS vía esquemas javascript:/data:.
+ */
+export function sanitizeExternalUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function getEffectiveDriveClientId(overrideId?: string): string {
   return (overrideId?.trim() || import.meta.env.VITE_GOOGLE_DRIVE_CLIENT_ID || '').trim();
 }
 
-/**
- * Solicita un token OAuth 2.0 en el navegador usando Google Identity Services.
- */
 export function requestDriveAccessToken(clientId: string): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!clientId) {
-      reject(new Error('Configura un Google OAuth Client ID en la pestaña Google Drive o en VITE_GOOGLE_DRIVE_CLIENT_ID.'));
+      reject(
+        new Error(
+          'Añade la clave de conexión de Google en la sección de configuración avanzada para vincular tu Drive.'
+        )
+      );
       return;
     }
     const oauth2 = window.google?.accounts?.oauth2;
     if (!oauth2) {
-      reject(new Error('Google Identity Services aún no ha cargado. Verifica tu conexión e inténtalo de nuevo.'));
+      reject(new Error('El servicio de acceso de Google aún no está listo. Inténtalo en unos segundos.'));
       return;
     }
     const tokenClient = oauth2.initTokenClient({
@@ -76,13 +105,17 @@ export function requestDriveAccessToken(clientId: string): Promise<string> {
       scope: DRIVE_SCOPE,
       callback: (resp) => {
         if (resp.error || !resp.access_token) {
-          reject(new Error(resp.error_description || resp.error || 'No se pudo obtener el token de Google Drive.'));
+          reject(
+            new Error(
+              resp.error_description || resp.error || 'No se pudo conectar con Google Drive.'
+            )
+          );
           return;
         }
         resolve(resp.access_token);
       },
       error_callback: (err) => {
-        reject(new Error(err.message || 'Autenticación con Google Drive cancelada o bloqueada.'));
+        reject(new Error(err.message || 'Acceso a Google Drive cancelado o bloqueado.'));
       },
     });
     tokenClient.requestAccessToken({ prompt: '' });
@@ -99,7 +132,7 @@ async function driveFetch(token: string, url: string, init: RequestInit = {}): P
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Error de Google Drive (${res.status}): ${text.slice(0, 180)}`);
+    throw new Error(`No se pudo completar la operación en Google Drive (${res.status}): ${text.slice(0, 160)}`);
   }
   return res;
 }
@@ -193,7 +226,7 @@ export async function restoreBackupFromDrive(token: string): Promise<WorkspaceDa
   );
   const json = (await searchRes.json()) as { files?: { id: string }[] };
   if (!json.files || json.files.length === 0) {
-    throw new Error('No se encontró ningún respaldo "tasks-done-backup.json" en tu carpeta Tasks Done de Drive.');
+    throw new Error('No se encontró ninguna copia previa en tu carpeta "Tasks Done" de Google Drive.');
   }
   const fileRes = await driveFetch(
     token,
@@ -277,8 +310,8 @@ export function buildGoogleSheetsCsv(
       recurrence: task.recurrence?.label ?? '',
       labels: labelNames,
       status: task.completed ? 'Completada' : 'Pendiente',
-      createdAt: task.createdAt.slice(0, 10),
-      completedAt: task.completedAt ? task.completedAt.slice(0, 10) : '',
+      createdAt: toLocalDateFromIso(task.createdAt),
+      completedAt: task.completedAt ? toLocalDateFromIso(task.completedAt) : '',
     };
 
     return fields.map((f) => escapeCsvCell(valueMap[f.key])).join(',');
@@ -312,7 +345,7 @@ const EVENT_LABELS_ES: Record<ActivityEvent['type'], string> = {
 
 export function exportActivityMarkdown(events: ActivityEvent[], presetLabel: string): string {
   const lines = [
-    `# Reporte de Actividad — Tasks Done`,
+    `# Reporte de actividad: Tasks Done`,
     ``,
     `- **Filtro / Preset:** ${presetLabel}`,
     `- **Generado:** ${new Date().toLocaleString('es-ES')}`,
@@ -350,10 +383,11 @@ export function detectDriveKind(url: string, name = ''): DriveFileKind {
 export function parseGoogleDriveUrl(
   rawUrl: string,
   customName?: string
-): { name: string; url: string; kind: DriveFileKind; driveFileId?: string } {
-  const url = rawUrl.trim();
-  const kind = detectDriveKind(url, customName);
-  const idMatch = url.match(/\/(?:d|folders)\/([a-zA-Z0-9_-]{10,})/);
+): { name: string; url: string; kind: DriveFileKind; driveFileId?: string } | null {
+  const safeUrl = sanitizeExternalUrl(rawUrl);
+  if (!safeUrl) return null;
+  const kind = detectDriveKind(safeUrl, customName);
+  const idMatch = safeUrl.match(/\/(?:d|folders)\/([a-zA-Z0-9_-]{10,})/);
   const kindNames: Record<DriveFileKind, string> = {
     doc: 'Documento de Google',
     sheet: 'Hoja de cálculo de Google',
@@ -365,7 +399,7 @@ export function parseGoogleDriveUrl(
   };
   return {
     name: customName?.trim() || kindNames[kind],
-    url,
+    url: safeUrl,
     kind,
     driveFileId: idMatch?.[1],
   };

@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  ArrowLeft,
   Bell,
   Calendar,
   Check,
@@ -19,14 +21,20 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { generateId } from '../lib/dateUtils';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { generateId, getTodayStr } from '../lib/dateUtils';
+import { SPRING_GESTURE, VelocityTracker } from '../lib/physics';
 import {
+  DRIVE_KIND_LABELS_ES,
   getActivityEventLabel,
   listDriveAppFiles,
   parseGoogleDriveUrl,
-  DriveFileEntry,
 } from '../services/googleDrive';
-import { PRIORITY_META, Priority } from '../types/models';
+import type { DriveFileEntry } from '../services/googleDrive';
+import { PRIORITY_META } from '../types/models';
+import type { Priority } from '../types/models';
+import { DurationPicker } from './DurationPicker';
+import { RecurrencePicker } from './RecurrencePicker';
 
 export const TaskDetailDrawer: React.FC = () => {
   const {
@@ -43,18 +51,112 @@ export const TaskDetailDrawer: React.FC = () => {
     removeAttachment,
     driveToken,
     pushToast,
+    pushEscapeHandler,
   } = useApp();
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 860 : false
+  );
+
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftDescription, setDraftDescription] = useState('');
+  const activeTaskIdRef = useRef<string | null>(null);
+  const originalTitleRef = useRef('');
+  const originalDescRef = useRef('');
+  const draftTitleRef = useRef('');
+  const draftDescRef = useRef('');
+  const debounceTimerRef = useRef<number | null>(null);
 
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
   const [newComment, setNewComment] = useState('');
   const [driveUrl, setDriveUrl] = useState('');
   const [driveName, setDriveName] = useState('');
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveFormOpen, setDriveFormOpen] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
   const [drivePickerOpen, setDrivePickerOpen] = useState(false);
   const [driveFiles, setDriveFiles] = useState<DriveFileEntry[]>([]);
+  const [driveEmptyMsg, setDriveEmptyMsg] = useState<string | null>(null);
   const [showActivity, setShowActivity] = useState(false);
   const [newReminderTime, setNewReminderTime] = useState('');
 
+  // Swipe-to-dismiss en móvil
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const velRef = useRef(new VelocityTracker());
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth <= 860);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   const task = data.tasks.find((t) => t.id === selectedTaskId);
+  const parentTask = task?.parentId
+    ? data.tasks.find((t) => t.id === task.parentId) ?? null
+    : null;
+
+  useFocusTrap(panelRef, Boolean(task) && isMobile);
+
+  const flushDrafts = () => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const tid = activeTaskIdRef.current;
+    if (!tid) return;
+    const nextTitle = draftTitleRef.current.trim();
+    const nextDesc = draftDescRef.current;
+    const patch: { title?: string; description?: string } = {};
+    if (nextTitle && nextTitle !== originalTitleRef.current) {
+      patch.title = nextTitle;
+      originalTitleRef.current = nextTitle;
+    }
+    if (nextDesc !== originalDescRef.current) {
+      patch.description = nextDesc;
+      originalDescRef.current = nextDesc;
+    }
+    if (Object.keys(patch).length > 0) {
+      updateTask(tid, patch, true);
+    }
+  };
+
+  useEffect(() => {
+    flushDrafts();
+    if (task) {
+      activeTaskIdRef.current = task.id;
+      originalTitleRef.current = task.title;
+      originalDescRef.current = task.description;
+      draftTitleRef.current = task.title;
+      draftDescRef.current = task.description;
+      setDraftTitle(task.title);
+      setDraftDescription(task.description);
+      setDriveError(null);
+      setDriveEmptyMsg(null);
+      setDrivePickerOpen(false);
+    } else {
+      activeTaskIdRef.current = null;
+    }
+    return () => flushDrafts();
+  }, [task?.id]);
+
+  useEffect(() => {
+    if (!task) return undefined;
+    return pushEscapeHandler(() => {
+      flushDrafts();
+      setSelectedTaskId(null);
+    });
+  }, [task?.id, setSelectedTaskId, pushEscapeHandler]);
+
+  const scheduleDraftSave = (nextTitle: string, nextDesc: string) => {
+    draftTitleRef.current = nextTitle;
+    draftDescRef.current = nextDesc;
+    if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = window.setTimeout(() => {
+      flushDrafts();
+    }, 350);
+  };
 
   const subtasks = useMemo(
     () => (task ? data.tasks.filter((t) => t.parentId === task.id) : []),
@@ -66,16 +168,19 @@ export const TaskDetailDrawer: React.FC = () => {
     [data.activity, task]
   );
 
-  if (!task) return null;
-
   const doneSub = subtasks.filter((s) => s.completed).length;
-  const projectSections = data.sections
-    .filter((s) => s.projectId === task.projectId)
-    .sort((a, b) => a.order - b.order);
+  const projectSections = task
+    ? data.sections.filter((s) => s.projectId === task.projectId).sort((a, b) => a.order - b.order)
+    : [];
+
+  const handleClose = () => {
+    flushDrafts();
+    setSelectedTaskId(null);
+  };
 
   const handleAddSubtask = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSubtaskTitle.trim()) return;
+    if (!task || !newSubtaskTitle.trim()) return;
     addTask({
       title: newSubtaskTitle.trim(),
       projectId: task.projectId,
@@ -89,8 +194,12 @@ export const TaskDetailDrawer: React.FC = () => {
 
   const handleAddDriveLink = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!driveUrl.trim()) return;
+    if (!task || !driveUrl.trim()) return;
     const parsed = parseGoogleDriveUrl(driveUrl, driveName);
+    if (!parsed) {
+      setDriveError('Introduce un enlace http o https válido.');
+      return;
+    }
     addAttachment(task.id, {
       id: generateId('att'),
       ...parsed,
@@ -98,618 +207,840 @@ export const TaskDetailDrawer: React.FC = () => {
     });
     setDriveUrl('');
     setDriveName('');
+    setDriveError(null);
+    setDriveFormOpen(false);
     pushToast('Archivo de Google Drive vinculado');
   };
 
   const handleLoadDriveFiles = async () => {
     if (!driveToken) {
-      pushToast('Conecta Google Drive en la pestaña Google Drive para explorar archivos.');
+      pushToast('Conecta Google Drive en la vista Google Drive para explorar archivos.');
       return;
     }
     try {
       const files = await listDriveAppFiles(driveToken);
       setDriveFiles(files);
       setDrivePickerOpen(true);
+      setDriveEmptyMsg(
+        files.length === 0
+          ? 'No hay archivos recientes en la carpeta de Tasks Done en Drive.'
+          : null
+      );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'No se pudieron cargar archivos de Drive');
     }
   };
 
   const handleAddReminder = () => {
-    if (!task.dueDate || !newReminderTime) {
-      pushToast('Define una fecha y hora para añadir el recordatorio.');
+    if (!task || !newReminderTime) {
+      pushToast('Selecciona una hora para añadir el recordatorio.');
       return;
     }
+    const targetDate = task.dueDate ?? getTodayStr();
     updateTask(task.id, {
+      dueDate: task.dueDate ?? targetDate,
       reminders: [
         ...task.reminders,
-        { id: generateId('rem'), date: task.dueDate, time: newReminderTime },
+        { id: generateId('rem'), date: targetDate, time: newReminderTime },
       ],
     });
     setNewReminderTime('');
   };
 
+  // Gestos swipe-to-dismiss en móvil
+  const onPointerDownHeader = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isMobile) return;
+    swipeStartRef.current = { x: e.clientX, y: e.clientY };
+    velRef.current.reset();
+    velRef.current.add(e.clientX, e.clientY);
+  };
+  const onPointerMoveHeader = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!swipeStartRef.current) return;
+    const dx = e.clientX - swipeStartRef.current.x;
+    const dy = Math.abs(e.clientY - swipeStartRef.current.y);
+    if (dx > 0 && dx > dy) {
+      setDragOffsetX(dx);
+      velRef.current.add(e.clientX, e.clientY);
+    }
+  };
+  const onPointerUpHeader = () => {
+    if (!swipeStartRef.current) return;
+    const { vx } = velRef.current.getVelocity();
+    const shouldClose = dragOffsetX > 110 || vx > 600;
+    swipeStartRef.current = null;
+    setDragOffsetX(0);
+    if (shouldClose) handleClose();
+  };
+
   return (
-    <div
-      className="drawer-overlay"
-      onClick={() => setSelectedTaskId(null)}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Detalle de tarea"
-    >
-      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Folder size={15} color="var(--text-secondary)" />
-            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
-              {data.projects.find((p) => p.id === task.projectId)?.name ?? 'Buzón'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <button
-              type="button"
-              className={`icon-btn sm ${showActivity ? 'active' : ''}`}
-              title="Ver historial de actividad"
-              onClick={() => setShowActivity((v) => !v)}
-            >
-              <Activity size={16} color={showActivity ? 'var(--accent)' : undefined} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn sm"
-              title="Eliminar tarea"
-              onClick={() => deleteTask(task.id)}
-            >
-              <Trash2 size={16} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn sm"
-              aria-label="Cerrar detalle"
-              onClick={() => setSelectedTaskId(null)}
-            >
-              <X size={17} />
-            </button>
-          </div>
-        </div>
-
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {/* Título y descripción */}
-          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-            <button
-              type="button"
-              className={`task-checkbox p${task.priority} ${task.completed ? 'checked' : ''}`}
-              style={{ marginTop: 6 }}
-              onClick={() => toggleCompleteTask(task.id)}
-            >
-              <Check size={11} strokeWidth={3} className="check-icon" />
-            </button>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <input
-                className="quick-add-title-input"
-                style={{
-                  fontSize: 18,
-                  textDecoration: task.completed ? 'line-through' : 'none',
-                }}
-                value={task.title}
-                onChange={(e) => updateTask(task.id, { title: e.target.value })}
-                onBlur={() => updateTask(task.id, {}, true)}
-              />
-              <textarea
-                className="textarea"
-                style={{ marginTop: 6, minHeight: 68 }}
-                value={task.description}
-                placeholder="Añade una descripción, enlaces o contexto..."
-                onChange={(e) => updateTask(task.id, { description: e.target.value })}
-              />
-            </div>
-          </div>
-
-          {/* Panel de metadatos */}
-          <div
-            className="panel-card"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
-              gap: 12,
-              padding: 14,
-            }}
+    <AnimatePresence>
+      {task && (
+        <div className="drawer-layer" role="dialog" aria-modal={isMobile} aria-label="Detalle de tarea">
+          <motion.div
+            className="drawer-scrim"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={handleClose}
+          />
+          <motion.div
+            ref={panelRef}
+            className="drawer-panel"
+            initial={{ x: '100%' }}
+            animate={{ x: dragOffsetX }}
+            exit={{ x: '100%' }}
+            transition={dragOffsetX > 0 ? { duration: 0 } : SPRING_GESTURE}
           >
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Folder size={12} /> Proyecto
-              </label>
-              <select
-                className="select"
-                value={task.projectId}
-                onChange={(e) =>
-                  updateTask(task.id, { projectId: e.target.value, sectionId: null }, true)
-                }
-              >
-                {data.projects
-                  .filter((p) => !p.archived)
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-              </select>
-            </div>
-
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label>Sección</label>
-              <select
-                className="select"
-                value={task.sectionId ?? ''}
-                onChange={(e) =>
-                  updateTask(task.id, { sectionId: e.target.value || null }, true)
-                }
-              >
-                <option value="">Sin sección</option>
-                {projectSections.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Calendar size={12} /> Fecha
-              </label>
-              <input
-                type="date"
-                className="input"
-                value={task.dueDate ?? ''}
-                onChange={(e) => updateTask(task.id, { dueDate: e.target.value || null }, true)}
-              />
-            </div>
-
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Clock size={12} /> Hora
-              </label>
-              <input
-                type="time"
-                className="input"
-                value={task.dueTime ?? ''}
-                onChange={(e) => updateTask(task.id, { dueTime: e.target.value || null }, true)}
-              />
-            </div>
-
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Clock size={12} /> Duración
-              </label>
-              <select
-                className="select"
-                value={task.durationMinutes ?? ''}
-                onChange={(e) =>
-                  updateTask(task.id, {
-                    durationMinutes: e.target.value ? Number(e.target.value) : null,
-                  })
-                }
-              >
-                <option value="">Sin estimación</option>
-                <option value="15">15 min</option>
-                <option value="30">30 min</option>
-                <option value="45">45 min</option>
-                <option value="60">1 hora</option>
-                <option value="90">1h 30m</option>
-                <option value="120">2 horas</option>
-                <option value="180">3 horas</option>
-              </select>
-            </div>
-
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Target size={12} /> Plazo límite
-              </label>
-              <input
-                type="date"
-                className="input"
-                value={task.deadline ?? ''}
-                onChange={(e) => updateTask(task.id, { deadline: e.target.value || null }, true)}
-              />
-            </div>
-
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Flag size={12} /> Prioridad
-              </label>
-              <select
-                className="select"
-                value={task.priority}
-                onChange={(e) =>
-                  updateTask(task.id, { priority: Number(e.target.value) as Priority }, true)
-                }
-              >
-                {([1, 2, 3, 4] as Priority[]).map((p) => (
-                  <option key={p} value={p}>
-                    {PRIORITY_META[p].label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Repeat size={12} /> Recurrencia
-              </label>
-              <select
-                className="select"
-                value={task.recurrence?.frequency ?? ''}
-                onChange={(e) => {
-                  const f = e.target.value;
-                  if (!f) updateTask(task.id, { recurrence: null });
-                  else if (f === 'daily')
-                    updateTask(task.id, {
-                      recurrence: { frequency: 'daily', interval: 1, label: 'cada día' },
-                    });
-                  else if (f === 'workdays')
-                    updateTask(task.id, {
-                      recurrence: { frequency: 'workdays', interval: 1, label: 'cada día laboral' },
-                    });
-                  else if (f === 'weekly')
-                    updateTask(task.id, {
-                      recurrence: { frequency: 'weekly', interval: 1, label: 'cada semana' },
-                    });
-                  else if (f === 'monthly')
-                    updateTask(task.id, {
-                      recurrence: { frequency: 'monthly', interval: 1, label: 'cada mes' },
-                    });
-                }}
-              >
-                <option value="">Una sola vez</option>
-                <option value="daily">Cada día</option>
-                <option value="workdays">Cada día laboral</option>
-                <option value="weekly">Cada semana</option>
-                <option value="monthly">Cada mes</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Etiquetas */}
-          <div>
-            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Tag size={13} /> Etiquetas
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {data.labels.map((l) => {
-                const active = task.labelIds.includes(l.id);
-                return (
+            <div
+              className="modal-header"
+              onPointerDown={onPointerDownHeader}
+              onPointerMove={onPointerMoveHeader}
+              onPointerUp={onPointerUpHeader}
+              onPointerCancel={onPointerUpHeader}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                {parentTask ? (
                   <button
-                    key={l.id}
                     type="button"
-                    className={`chip ${active ? 'accent' : ''}`}
-                    style={{
-                      cursor: 'pointer',
-                      borderColor: active ? l.color : undefined,
-                      color: active ? l.color : undefined,
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      flushDrafts();
+                      setSelectedTaskId(parentTask.id);
                     }}
-                    onClick={() =>
-                      updateTask(task.id, {
-                        labelIds: active
-                          ? task.labelIds.filter((id) => id !== l.id)
-                          : [...task.labelIds, l.id],
-                      })
-                    }
                   >
-                    @{l.name}
+                    <ArrowLeft size={14} aria-hidden="true" />
+                    <span className="nav-item-label">{parentTask.title}</span>
                   </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Recordatorios */}
-          <div>
-            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Bell size={13} /> Recordatorios ({task.reminders.length})
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-              {task.reminders.map((r) => (
-                <span key={r.id} className="chip info">
-                  {r.date} {r.time}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateTask(task.id, {
-                        reminders: task.reminders.filter((item) => item.id !== r.id),
-                      })
-                    }
-                    aria-label="Quitar recordatorio"
-                  >
-                    <X size={11} />
-                  </button>
-                </span>
-              ))}
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                type="time"
-                className="input"
-                style={{ maxWidth: 140 }}
-                value={newReminderTime}
-                onChange={(e) => setNewReminderTime(e.target.value)}
-              />
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleAddReminder}>
-                Añadir recordatorio
-              </button>
-            </div>
-          </div>
-
-          {/* Subtareas */}
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 700 }}>
-                Subtareas ({doneSub}/{subtasks.length})
-              </span>
-            </div>
-            {subtasks.length > 0 && (
-              <div
-                style={{
-                  height: 4,
-                  background: 'var(--bg-surface-muted)',
-                  borderRadius: 999,
-                  overflow: 'hidden',
-                  marginBottom: 8,
-                }}
-              >
-                <div
-                  style={{
-                    height: '100%',
-                    width: `${Math.round((doneSub / subtasks.length) * 100)}%`,
-                    background: 'var(--success)',
-                    transition: 'width 200ms ease',
-                  }}
-                />
+                ) : (
+                  <>
+                    <Folder size={15} color="var(--text-secondary)" aria-hidden="true" />
+                    <span
+                      style={{
+                        fontSize: 'var(--text-sm)',
+                        fontWeight: 600,
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {data.projects.find((p) => p.id === task.projectId)?.name ?? 'Buzón'}
+                    </span>
+                  </>
+                )}
               </div>
-            )}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
-              {subtasks.map((sub) => (
-                <div
-                  key={sub.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '6px 8px',
-                    borderRadius: 6,
-                    background: 'var(--bg-surface-muted)',
-                  }}
-                >
-                  <button
-                    type="button"
-                    className={`task-checkbox p${sub.priority} ${sub.completed ? 'checked' : ''}`}
-                    style={{ width: 16, height: 16, marginTop: 0 }}
-                    onClick={() => toggleCompleteTask(sub.id)}
-                  >
-                    <Check size={10} strokeWidth={3} className="check-icon" />
-                  </button>
-                  <span
-                    style={{
-                      flex: 1,
-                      fontSize: 13,
-                      textDecoration: sub.completed ? 'line-through' : 'none',
-                      color: sub.completed ? 'var(--text-tertiary)' : 'var(--text-primary)',
-                    }}
-                  >
-                    {sub.title}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn sm"
-                    onClick={() => deleteTask(sub.id)}
-                    aria-label="Eliminar subtarea"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ))}
-            </div>
-            <form onSubmit={handleAddSubtask} style={{ display: 'flex', gap: 6 }}>
-              <input
-                className="input"
-                value={newSubtaskTitle}
-                onChange={(e) => setNewSubtaskTitle(e.target.value)}
-                placeholder="Añadir subtarea..."
-              />
-              <button type="submit" className="btn btn-secondary btn-sm">
-                <Plus size={14} /> Añadir
-              </button>
-            </form>
-          </div>
-
-          {/* Adjuntos de Google Drive */}
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <HardDrive size={13} color="#299438" /> Archivos de Google Drive ({task.attachments.length})
-              </span>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={handleLoadDriveFiles}>
-                Explorar mi Drive
-              </button>
-            </div>
-            {task.attachments.map((att) => (
-              <div
-                key={att.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-surface)',
-                  marginBottom: 6,
-                }}
-              >
-                <a
-                  href={att.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, minWidth: 0 }}
-                >
-                  <ExternalLink size={13} style={{ flexShrink: 0 }} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {att.name}
-                  </span>
-                </a>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                 <button
                   type="button"
                   className="icon-btn sm"
-                  onClick={() => removeAttachment(task.id, att.id)}
-                  aria-label="Desvincular archivo"
+                  aria-label="Ver historial de actividad"
+                  title="Ver historial de actividad"
+                  onClick={() => setShowActivity((v) => !v)}
                 >
-                  <X size={13} />
+                  <Activity size={16} color={showActivity ? 'var(--accent)' : undefined} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-label="Eliminar tarea"
+                  title="Eliminar tarea"
+                  onClick={() => deleteTask(task.id)}
+                >
+                  <Trash2 size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-label="Cerrar detalle"
+                  onClick={handleClose}
+                >
+                  <X size={17} />
                 </button>
               </div>
-            ))}
+            </div>
 
-            {drivePickerOpen && driveFiles.length > 0 && (
-              <div className="panel-card" style={{ marginBottom: 8, padding: 10 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 12, fontWeight: 600 }}>
-                  <span>Selecciona un archivo reciente de Drive</span>
-                  <button type="button" onClick={() => setDrivePickerOpen(false)}>
-                    Cerrar
-                  </button>
-                </div>
-                <div style={{ maxHeight: 150, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  {driveFiles.map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      className="nav-item"
-                      onClick={() => {
-                        addAttachment(task.id, {
-                          id: generateId('att'),
-                          name: f.name,
-                          url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
-                          kind: f.mimeType.includes('spreadsheet')
-                            ? 'sheet'
-                            : f.mimeType.includes('document')
-                              ? 'doc'
-                              : f.mimeType.includes('presentation')
-                                ? 'slide'
-                                : 'file',
-                          driveFileId: f.id,
-                          addedAt: new Date().toISOString(),
-                        });
-                        setDrivePickerOpen(false);
-                        pushToast(`Vinculado: ${f.name}`);
-                      }}
-                    >
-                      <span className="nav-item-label">{f.name}</span>
-                    </button>
-                  ))}
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+              {/* Título y descripción */}
+              <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+                <button
+                  type="button"
+                  className={`task-checkbox p${task.priority} ${task.completed ? 'checked' : ''}`}
+                  style={{ marginTop: 6 }}
+                  aria-label={task.completed ? 'Marcar como pendiente' : 'Completar tarea'}
+                  onClick={() => toggleCompleteTask(task.id)}
+                >
+                  <Check size={12} strokeWidth={3} className="check-icon" />
+                </button>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <input
+                    className="quick-add-title-input"
+                    aria-label="Título de la tarea"
+                    style={{
+                      textDecoration: task.completed ? 'line-through' : 'none',
+                    }}
+                    value={draftTitle}
+                    onChange={(e) => {
+                      setDraftTitle(e.target.value);
+                      scheduleDraftSave(e.target.value, draftDescription);
+                    }}
+                    onBlur={() => {
+                      if (!draftTitle.trim()) {
+                        setDraftTitle(originalTitleRef.current);
+                        draftTitleRef.current = originalTitleRef.current;
+                      }
+                      flushDrafts();
+                    }}
+                  />
+                  <textarea
+                    className="textarea"
+                    aria-label="Descripción de la tarea"
+                    style={{ marginTop: 8, minHeight: 72 }}
+                    value={draftDescription}
+                    placeholder="Añade una descripción, enlaces o contexto..."
+                    onChange={(e) => {
+                      setDraftDescription(e.target.value);
+                      scheduleDraftSave(draftTitle, e.target.value);
+                    }}
+                    onBlur={flushDrafts}
+                  />
                 </div>
               </div>
-            )}
 
-            <form onSubmit={handleAddDriveLink} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 6 }}>
-              <input
-                type="url"
-                className="input"
-                value={driveUrl}
-                onChange={(e) => setDriveUrl(e.target.value)}
-                placeholder="https://docs.google.com/..."
-              />
-              <input
-                className="input"
-                value={driveName}
-                onChange={(e) => setDriveName(e.target.value)}
-                placeholder="Nombre (opcional)"
-              />
-              <button type="submit" className="btn btn-secondary btn-sm">
-                Vincular
-              </button>
-            </form>
-          </div>
-
-          {/* Comentarios */}
-          <div>
-            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
-              <MessageSquare size={13} /> Comentarios ({task.comments.length})
-            </div>
-            {task.comments.map((c) => (
+              {/* Metadatos en rejilla limpia sin jaula de tarjeta */}
               <div
-                key={c.id}
-                className="panel-card"
-                style={{ padding: '9px 12px', marginBottom: 6 }}
+                style={{
+                  borderTop: '1px solid var(--border-subtle)',
+                  paddingTop: 14,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--text-tertiary)', marginBottom: 3 }}>
-                  <span>
-                    <strong style={{ color: 'var(--text-primary)' }}>{c.author}</strong> ·{' '}
-                    {new Date(c.createdAt).toLocaleString('es-ES')}
+                <div className="form-grid-2">
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Folder size={13} aria-hidden="true" /> Proyecto
+                    </label>
+                    <select
+                      className="select"
+                      value={task.projectId}
+                      onChange={(e) =>
+                        updateTask(task.id, { projectId: e.target.value, sectionId: null }, true)
+                      }
+                    >
+                      {data.projects
+                        .filter((p) => !p.archived)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>Sección</label>
+                    <select
+                      className="select"
+                      value={task.sectionId ?? ''}
+                      onChange={(e) =>
+                        updateTask(task.id, { sectionId: e.target.value || null }, true)
+                      }
+                    >
+                      <option value="">Sin sección</option>
+                      {projectSections.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Calendar size={13} aria-hidden="true" /> Fecha
+                    </label>
+                    <input
+                      type="date"
+                      className="input"
+                      value={task.dueDate ?? ''}
+                      onChange={(e) =>
+                        updateTask(task.id, { dueDate: e.target.value || null }, true)
+                      }
+                    />
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Clock size={13} aria-hidden="true" /> Hora
+                    </label>
+                    <input
+                      type="time"
+                      className="input"
+                      value={task.dueTime ?? ''}
+                      onChange={(e) =>
+                        updateTask(task.id, { dueTime: e.target.value || null }, true)
+                      }
+                    />
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Clock size={13} aria-hidden="true" /> Duración
+                    </label>
+                    <DurationPicker
+                      value={task.durationMinutes}
+                      onChange={(mins) => updateTask(task.id, { durationMinutes: mins }, true)}
+                    />
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Target size={13} aria-hidden="true" /> Plazo límite
+                    </label>
+                    <input
+                      type="date"
+                      className="input"
+                      value={task.deadline ?? ''}
+                      onChange={(e) =>
+                        updateTask(task.id, { deadline: e.target.value || null }, true)
+                      }
+                    />
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Flag size={13} aria-hidden="true" /> Prioridad
+                    </label>
+                    <select
+                      className="select"
+                      value={task.priority}
+                      onChange={(e) =>
+                        updateTask(task.id, { priority: Number(e.target.value) as Priority }, true)
+                      }
+                    >
+                      {([1, 2, 3, 4] as Priority[]).map((p) => (
+                        <option key={p} value={p}>
+                          {PRIORITY_META[p].label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Repeat size={13} aria-hidden="true" /> Recurrencia
+                  </label>
+                  <RecurrencePicker
+                    value={task.recurrence}
+                    onChange={(rule) => updateTask(task.id, { recurrence: rule }, true)}
+                  />
+                </div>
+              </div>
+
+              {/* Etiquetas plegables */}
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginBottom: 8,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                  >
+                    <Tag size={14} aria-hidden="true" /> Etiquetas ({task.labelIds.length})
                   </span>
                   <button
                     type="button"
-                    onClick={() => deleteComment(task.id, c.id)}
-                    aria-label="Eliminar comentario"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setLabelsOpen((v) => !v)}
                   >
-                    <Trash2 size={12} />
+                    {labelsOpen ? 'Ocultar' : '+ Etiqueta'}
                   </button>
                 </div>
-                <div style={{ fontSize: 13 }}>{c.text}</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {task.labelIds.map((id) => {
+                    const lbl = data.labels.find((l) => l.id === id);
+                    if (!lbl) return null;
+                    return (
+                      <span
+                        key={lbl.id}
+                        className="chip"
+                        style={{ color: lbl.color, borderColor: lbl.color }}
+                      >
+                        @{lbl.name}
+                        <button
+                          type="button"
+                          aria-label={`Quitar ${lbl.name}`}
+                          onClick={() =>
+                            updateTask(task.id, {
+                              labelIds: task.labelIds.filter((x) => x !== lbl.id),
+                            })
+                          }
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+                {labelsOpen && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                    {data.labels.map((l) => {
+                      const active = task.labelIds.includes(l.id);
+                      return (
+                        <button
+                          key={l.id}
+                          type="button"
+                          className={`qa-pill ${active ? 'active' : ''}`}
+                          style={{
+                            borderColor: active ? l.color : undefined,
+                            color: active ? l.color : undefined,
+                          }}
+                          onClick={() =>
+                            updateTask(task.id, {
+                              labelIds: active
+                                ? task.labelIds.filter((id) => id !== l.id)
+                                : [...task.labelIds, l.id],
+                            })
+                          }
+                        >
+                          @{l.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            ))}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                addComment(task.id, newComment);
-                setNewComment('');
-              }}
-              style={{ display: 'flex', gap: 6 }}
-            >
-              <input
-                className="input"
-                value={newComment}
-                onChange={(e) => setNewComment(e.target.value)}
-                placeholder="Escribe un comentario..."
-              />
-              <button type="submit" className="btn btn-primary btn-sm">
-                <Send size={13} /> Enviar
-              </button>
-            </form>
-          </div>
 
-          {/* Historial de actividad individual */}
-          {showActivity && (
-            <div className="panel-card" style={{ padding: 12 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>
-                Historial de esta tarea
+              {/* Recordatorios */}
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                <div
+                  style={{
+                    fontSize: 'var(--text-sm)',
+                    fontWeight: 700,
+                    marginBottom: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <Bell size={14} aria-hidden="true" /> Recordatorios ({task.reminders.length})
+                </div>
+                {task.reminders.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                    {task.reminders.map((r) => (
+                      <span key={r.id} className="chip info tabular-nums">
+                        {r.date} {r.time}
+                        <button
+                          type="button"
+                          aria-label="Quitar recordatorio"
+                          onClick={() =>
+                            updateTask(task.id, {
+                              reminders: task.reminders.filter((item) => item.id !== r.id),
+                            })
+                          }
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    type="time"
+                    className="input"
+                    aria-label="Hora de recordatorio"
+                    style={{ maxWidth: 150 }}
+                    value={newReminderTime}
+                    onChange={(e) => setNewReminderTime(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleAddReminder}
+                  >
+                    Añadir recordatorio
+                  </button>
+                </div>
               </div>
-              {taskActivity.length === 0 ? (
-                <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
-                  Sin eventos registrados aún.
-                </p>
-              ) : (
-                taskActivity.map((ev) => (
-                  <div
-                    key={ev.id}
+
+              {/* Subtareas clicables */}
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginBottom: 8,
+                  }}
+                >
+                  <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>
+                    Subtareas ({doneSub}/{subtasks.length})
+                  </span>
+                </div>
+                {subtasks.length > 0 && (
+                  <div className="progress-track" style={{ marginBottom: 10, height: 6 }}>
+                    <div
+                      className="progress-fill"
+                      style={{
+                        background: 'var(--success)',
+                        transform: `scaleX(${doneSub / subtasks.length})`,
+                      }}
+                    />
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', marginBottom: 10 }}>
+                  {subtasks.map((sub) => (
+                    <div key={sub.id} className="flat-row" style={{ padding: '7px 0' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
+                        <button
+                          type="button"
+                          className={`task-checkbox p${sub.priority} ${sub.completed ? 'checked' : ''}`}
+                          style={{ width: 18, height: 18, marginTop: 0 }}
+                          aria-label={sub.completed ? 'Marcar como pendiente' : `Completar ${sub.title}`}
+                          onClick={() => toggleCompleteTask(sub.id)}
+                        >
+                          <Check size={11} strokeWidth={3} className="check-icon" />
+                        </button>
+                        <button
+                          type="button"
+                          style={{
+                            flex: 1,
+                            textAlign: 'left',
+                            fontSize: 'var(--text-body)',
+                            textDecoration: sub.completed ? 'line-through' : 'none',
+                            color: sub.completed ? 'var(--text-tertiary)' : 'var(--text-primary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          onClick={() => {
+                            flushDrafts();
+                            setSelectedTaskId(sub.id);
+                          }}
+                        >
+                          {sub.title}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn sm"
+                        onClick={() => deleteTask(sub.id)}
+                        aria-label="Eliminar subtarea"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <form onSubmit={handleAddSubtask} style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    className="input"
+                    value={newSubtaskTitle}
+                    onChange={(e) => setNewSubtaskTitle(e.target.value)}
+                    placeholder="Añadir subtarea..."
+                  />
+                  <button type="submit" className="btn btn-secondary btn-sm">
+                    <Plus size={14} /> Añadir
+                  </button>
+                </form>
+              </div>
+
+              {/* Archivos de Google Drive */}
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginBottom: 8,
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span
                     style={{
-                      fontSize: 12,
-                      padding: '5px 0',
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                  >
+                    <HardDrive size={14} color="var(--success)" aria-hidden="true" />
+                    Google Drive ({task.attachments.length})
+                  </span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setDriveFormOpen((v) => !v)}
+                    >
+                      {driveFormOpen ? 'Cancelar' : '+ Enlace'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={handleLoadDriveFiles}
+                    >
+                      Explorar Drive
+                    </button>
+                  </div>
+                </div>
+
+                {task.attachments.map((att) => (
+                  <div key={att.id} className="flat-row" style={{ padding: '7px 0' }}>
+                    <a
+                      href={att.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        fontSize: 'var(--text-body)',
+                        minWidth: 0,
+                        flex: 1,
+                      }}
+                    >
+                      <ExternalLink size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {att.name}
+                      </span>
+                      <span style={{ color: 'var(--text-tertiary)', fontSize: 'var(--text-sm)' }}>
+                        {DRIVE_KIND_LABELS_ES[att.kind]}
+                      </span>
+                    </a>
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      onClick={() => removeAttachment(task.id, att.id)}
+                      aria-label="Desvincular archivo"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+
+                {drivePickerOpen && (
+                  <div
+                    style={{
+                      borderTop: '1px solid var(--border-subtle)',
+                      padding: '10px 0',
+                      marginBottom: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        marginBottom: 6,
+                        fontSize: 'var(--text-sm)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      <span>Archivos recientes de Drive</span>
+                      <button type="button" onClick={() => setDrivePickerOpen(false)}>
+                        Cerrar
+                      </button>
+                    </div>
+                    {driveEmptyMsg ? (
+                      <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                        {driveEmptyMsg}
+                      </p>
+                    ) : (
+                      <div style={{ maxHeight: 160, overflowY: 'auto' }}>
+                        {driveFiles.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            className="nav-item"
+                            onClick={() => {
+                              addAttachment(task.id, {
+                                id: generateId('att'),
+                                name: f.name,
+                                url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+                                kind: f.mimeType.includes('spreadsheet')
+                                  ? 'sheet'
+                                  : f.mimeType.includes('document')
+                                    ? 'doc'
+                                    : f.mimeType.includes('presentation')
+                                      ? 'slide'
+                                      : 'file',
+                                driveFileId: f.id,
+                                addedAt: new Date().toISOString(),
+                              });
+                              setDrivePickerOpen(false);
+                              pushToast(`Vinculado: ${f.name}`);
+                            }}
+                          >
+                            <span className="nav-item-label">{f.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {driveFormOpen && (
+                  <form
+                    onSubmit={handleAddDriveLink}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}
+                  >
+                    <div className="form-grid-2" style={{ gap: 8 }}>
+                      <input
+                        type="url"
+                        className="input"
+                        aria-label="URL de Google Drive"
+                        value={driveUrl}
+                        onChange={(e) => {
+                          setDriveUrl(e.target.value);
+                          setDriveError(null);
+                        }}
+                        placeholder="https://docs.google.com/..."
+                      />
+                      <input
+                        className="input"
+                        aria-label="Nombre del archivo"
+                        value={driveName}
+                        onChange={(e) => setDriveName(e.target.value)}
+                        placeholder="Nombre (opcional)"
+                      />
+                    </div>
+                    {driveError && <div className="form-error">{driveError}</div>}
+                    <div>
+                      <button type="submit" className="btn btn-secondary btn-sm">
+                        Vincular enlace
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Comentarios */}
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                <div
+                  style={{
+                    fontSize: 'var(--text-sm)',
+                    fontWeight: 700,
+                    marginBottom: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <MessageSquare size={14} aria-hidden="true" /> Comentarios ({task.comments.length})
+                </div>
+                {task.comments.map((c) => (
+                  <div
+                    key={c.id}
+                    style={{
+                      padding: '8px 0',
                       borderBottom: '1px solid var(--border-subtle)',
                     }}
                   >
-                    <strong>{getActivityEventLabel(ev.type)}</strong> ·{' '}
-                    <span style={{ color: 'var(--text-tertiary)' }}>
-                      {new Date(ev.timestamp).toLocaleString('es-ES')}
-                    </span>
-                    {ev.details && (
-                      <div style={{ color: 'var(--text-secondary)' }}>{ev.details}</div>
-                    )}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: 'var(--text-sm)',
+                        color: 'var(--text-tertiary)',
+                        marginBottom: 3,
+                      }}
+                    >
+                      <span>
+                        <strong style={{ color: 'var(--text-primary)' }}>{c.author}</strong> ·{' '}
+                        {new Date(c.createdAt).toLocaleString('es-ES')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => deleteComment(task.id, c.id)}
+                        aria-label="Eliminar comentario"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 'var(--text-body)' }}>{c.text}</div>
                   </div>
-                ))
+                ))}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    addComment(task.id, newComment);
+                    setNewComment('');
+                  }}
+                  style={{ display: 'flex', gap: 8, marginTop: 10 }}
+                >
+                  <input
+                    className="input"
+                    value={newComment}
+                    onChange={(e) => setNewComment(e.target.value)}
+                    placeholder="Escribe un comentario..."
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    <Send size={13} aria-hidden="true" /> Enviar
+                  </button>
+                </form>
+              </div>
+
+              {/* Historial de actividad */}
+              {showActivity && (
+                <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                  <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, marginBottom: 8 }}>
+                    Historial de esta tarea
+                  </div>
+                  {taskActivity.length === 0 ? (
+                    <p
+                      style={{
+                        fontSize: 'var(--text-sm)',
+                        color: 'var(--text-tertiary)',
+                        margin: 0,
+                      }}
+                    >
+                      Sin eventos registrados aún.
+                    </p>
+                  ) : (
+                    taskActivity.map((ev) => (
+                      <div
+                        key={ev.id}
+                        style={{
+                          fontSize: 'var(--text-sm)',
+                          padding: '6px 0',
+                          borderBottom: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <strong>{getActivityEventLabel(ev.type)}</strong> ·{' '}
+                        <span style={{ color: 'var(--text-tertiary)' }}>
+                          {new Date(ev.timestamp).toLocaleString('es-ES')}
+                        </span>
+                        {ev.details && (
+                          <div style={{ color: 'var(--text-secondary)' }}>{ev.details}</div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
               )}
             </div>
-          )}
+          </motion.div>
         </div>
-      </div>
-    </div>
+      )}
+    </AnimatePresence>
   );
 };

@@ -1,26 +1,74 @@
-import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Filter, Hash, Search, Tag, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  CheckCircle2,
+  Download,
+  Filter,
+  Hash,
+  Moon,
+  Plus,
+  Search,
+  Sun,
+  Tag,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { stripAccents } from '../lib/nlpParser';
+import { SPRING_UI } from '../lib/physics';
 import { PRIORITY_META } from '../types/models';
 
+interface FlatSearchItem {
+  key: string;
+  action: () => void;
+}
+
 export const SearchModal: React.FC = () => {
-  const { data, searchOpen, setSearchOpen, setSelectedTaskId, setNav } = useApp();
+  const {
+    data,
+    searchOpen,
+    setSearchOpen,
+    setSelectedTaskId,
+    setNav,
+    openQuickAdd,
+    updateSettings,
+    isInstalledPwa,
+    setInstallModalOpen,
+    pushEscapeHandler,
+  } = useApp();
+
+  const cardRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [includeCompleted, setIncludeCompleted] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useFocusTrap(cardRef, searchOpen);
+
+  useEffect(() => {
+    if (!searchOpen) return undefined;
+    setQuery('');
+    setActiveIndex(0);
+    return pushEscapeHandler(() => setSearchOpen(false));
+  }, [searchOpen, setSearchOpen, pushEscapeHandler]);
+
+  const isDark =
+    data.settings.theme === 'dark' ||
+    (data.settings.theme === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
 
   const results = useMemo(() => {
     const q = stripAccents(query).toLowerCase().trim();
-    const tasks = data.tasks
+    const matchedTasks = data.tasks
       .filter((t) => includeCompleted || !t.completed)
       .filter((t) => {
         if (!q) return true;
-        return (
-          stripAccents(t.title).toLowerCase().includes(q) ||
-          stripAccents(t.description).toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 12);
+        const inTitle = stripAccents(t.title).toLowerCase().includes(q);
+        const inDesc = stripAccents(t.description).toLowerCase().includes(q);
+        const inComments = t.comments.some((c) => stripAccents(c.text).toLowerCase().includes(q));
+        const inDrive = t.attachments.some((a) => stripAccents(a.name).toLowerCase().includes(q));
+        return inTitle || inDesc || inComments || inDrive;
+      });
 
     const projects = q
       ? data.projects.filter((p) => !p.archived && stripAccents(p.name).toLowerCase().includes(q))
@@ -36,195 +84,404 @@ export const SearchModal: React.FC = () => {
       ? data.labels.filter((l) => stripAccents(l.name).toLowerCase().includes(q))
       : [];
 
-    return { tasks, projects, filters, labels };
+    return {
+      tasks: matchedTasks.slice(0, 12),
+      totalTasks: matchedTasks.length,
+      projects,
+      filters,
+      labels,
+    };
   }, [data, query, includeCompleted]);
 
-  if (!searchOpen) return null;
+  const quickActions = useMemo(() => {
+    const base = [
+      {
+        id: 'qa-add',
+        label: 'Añadir tarea nueva',
+        icon: <Plus size={15} aria-hidden="true" />,
+        run: () => {
+          setSearchOpen(false);
+          openQuickAdd();
+        },
+      },
+      {
+        id: 'qa-theme',
+        label: isDark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro',
+        icon: isDark ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />,
+        run: () => {
+          updateSettings({ theme: isDark ? 'light' : 'dark' });
+          setSearchOpen(false);
+        },
+      },
+    ];
+    if (!isInstalledPwa) {
+      base.push({
+        id: 'qa-pwa',
+        label: 'Instalar Tasks Done en este dispositivo',
+        icon: <Download size={15} aria-hidden="true" />,
+        run: () => {
+          setSearchOpen(false);
+          setInstallModalOpen(true);
+        },
+      });
+    }
+    const q = stripAccents(query).toLowerCase().trim();
+    if (!q) return base;
+    return base.filter((a) => stripAccents(a.label).toLowerCase().includes(q));
+  }, [isDark, isInstalledPwa, query, openQuickAdd, setSearchOpen, setInstallModalOpen, updateSettings]);
+
+  const flatItems = useMemo<FlatSearchItem[]>(() => {
+    const list: FlatSearchItem[] = [];
+    quickActions.forEach((a) => list.push({ key: a.id, action: a.run }));
+    results.projects.forEach((p) =>
+      list.push({
+        key: `p-${p.id}`,
+        action: () => {
+          setNav({ kind: 'project', projectId: p.id });
+          setSearchOpen(false);
+        },
+      })
+    );
+    results.filters.forEach((f) =>
+      list.push({
+        key: `f-${f.id}`,
+        action: () => {
+          setNav({ kind: 'filter', filterId: f.id });
+          setSearchOpen(false);
+        },
+      })
+    );
+    results.labels.forEach((l) =>
+      list.push({
+        key: `l-${l.id}`,
+        action: () => {
+          setNav({ kind: 'label', labelId: l.id });
+          setSearchOpen(false);
+        },
+      })
+    );
+    results.tasks.forEach((t) =>
+      list.push({
+        key: `t-${t.id}`,
+        action: () => {
+          setSelectedTaskId(t.id);
+          setSearchOpen(false);
+        },
+      })
+    );
+    return list;
+  }, [quickActions, results, setNav, setSearchOpen, setSelectedTaskId]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [flatItems.length, query]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (flatItems.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((i) => (i + 1) % flatItems.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((i) => (i - 1 + flatItems.length) % flatItems.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      flatItems[activeIndex]?.action();
+    }
+  };
+
+  let cursorIdx = 0;
 
   return (
-    <div
-      className="modal-overlay top-aligned"
-      onClick={() => setSearchOpen(false)}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Buscar en Tasks Done"
-    >
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: '12px 16px',
-            borderBottom: '1px solid var(--border-subtle)',
-          }}
+    <AnimatePresence>
+      {searchOpen && (
+        <motion.div
+          className="modal-overlay top-aligned"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={() => setSearchOpen(false)}
         >
-          <Search size={18} color="var(--text-tertiary)" />
-          <input
-            autoFocus
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar tareas, proyectos, filtros o etiquetas..."
-            style={{
-              flex: 1,
-              border: 'none',
-              outline: 'none',
-              background: 'transparent',
-              fontSize: 15,
-            }}
-          />
-          <button
-            type="button"
-            className="icon-btn sm"
-            onClick={() => setSearchOpen(false)}
-            aria-label="Cerrar búsqueda"
+          <motion.div
+            ref={cardRef}
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Buscar en Tasks Done"
+            initial={{ opacity: 0, scale: 0.96, y: -8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: -6 }}
+            transition={SPRING_UI}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={handleKeyDown}
           >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '8px 16px',
-            borderBottom: '1px solid var(--border-subtle)',
-            background: 'var(--bg-sidebar)',
-            fontSize: 12,
-          }}
-        >
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={includeCompleted}
-              onChange={(e) => setIncludeCompleted(e.target.checked)}
-            />
-            Incluir tareas completadas
-          </label>
-          <span style={{ color: 'var(--text-tertiary)' }}>ESC para cerrar</span>
-        </div>
-
-        <div className="modal-body" style={{ padding: '10px 12px', maxHeight: '55vh' }}>
-          {results.projects.length > 0 && (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', padding: '2px 8px' }}>
-                PROYECTOS
-              </div>
-              {results.projects.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="nav-item"
-                  onClick={() => {
-                    setNav({ kind: 'project', projectId: p.id });
-                    setSearchOpen(false);
-                  }}
-                >
-                  <span className="nav-item-left">
-                    <Hash size={15} color={p.color} />
-                    <span>{p.name}</span>
-                  </span>
-                </button>
-              ))}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '13px 16px',
+                borderBottom: '1px solid var(--border-subtle)',
+              }}
+            >
+              <Search size={18} color="var(--text-tertiary)" aria-hidden="true" />
+              <input
+                data-autofocus
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Buscar tareas, comentarios, archivos de Drive o proyectos..."
+                style={{
+                  flex: 1,
+                  border: 'none',
+                  outline: 'none',
+                  background: 'transparent',
+                  fontSize: 'var(--text-heading)',
+                }}
+              />
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={() => setSearchOpen(false)}
+                aria-label="Cerrar búsqueda"
+              >
+                <X size={16} />
+              </button>
             </div>
-          )}
 
-          {results.filters.length > 0 && (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', padding: '2px 8px' }}>
-                FILTROS
-              </div>
-              {results.filters.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  className="nav-item"
-                  onClick={() => {
-                    setNav({ kind: 'filter', filterId: f.id });
-                    setSearchOpen(false);
-                  }}
-                >
-                  <span className="nav-item-left">
-                    <Filter size={14} color={f.color} />
-                    <span>{f.name}</span>
-                  </span>
-                </button>
-              ))}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '8px 16px',
+                borderBottom: '1px solid var(--border-subtle)',
+                background: 'var(--bg-sidebar)',
+                fontSize: 'var(--text-sm)',
+              }}
+            >
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={includeCompleted}
+                  onChange={(e) => setIncludeCompleted(e.target.checked)}
+                />
+                Incluir tareas completadas
+              </label>
+              <span style={{ color: 'var(--text-tertiary)' }}>↑ ↓ para moverte, Enter para abrir</span>
             </div>
-          )}
 
-          {results.labels.length > 0 && (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', padding: '2px 8px' }}>
-                ETIQUETAS
-              </div>
-              {results.labels.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  className="nav-item"
-                  onClick={() => {
-                    setNav({ kind: 'label', labelId: l.id });
-                    setSearchOpen(false);
-                  }}
-                >
-                  <span className="nav-item-left">
-                    <Tag size={14} color={l.color} />
-                    <span>@{l.name}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', padding: '2px 8px' }}>
-              TAREAS ({results.tasks.length})
-            </div>
-            {results.tasks.length === 0 ? (
-              <p style={{ fontSize: 13, color: 'var(--text-secondary)', padding: '12px 8px', margin: 0 }}>
-                No se encontraron tareas para "{query}".
-              </p>
-            ) : (
-              results.tasks.map((t) => {
-                const proj = data.projects.find((p) => p.id === t.projectId);
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className="nav-item"
-                    onClick={() => {
-                      setSelectedTaskId(t.id);
-                      setSearchOpen(false);
+            <div className="modal-body" style={{ padding: '10px 12px', maxHeight: '58dvh' }}>
+              {quickActions.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <div
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 600,
+                      color: 'var(--text-secondary)',
+                      padding: '2px 10px 4px',
                     }}
                   >
-                    <span className="nav-item-left">
-                      <CheckCircle2
-                        size={15}
-                        color={t.completed ? 'var(--text-tertiary)' : PRIORITY_META[t.priority].color}
-                      />
-                      <span
-                        className="nav-item-label"
-                        style={{
-                          textDecoration: t.completed ? 'line-through' : 'none',
-                          color: t.completed ? 'var(--text-tertiary)' : 'var(--text-primary)',
+                    Acciones rápidas
+                  </div>
+                  {quickActions.map((a) => {
+                    const idx = cursorIdx++;
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`search-result-btn ${activeIndex === idx ? 'active' : ''}`}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={a.run}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          {a.icon}
+                          <span>{a.label}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {results.projects.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <div
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 600,
+                      color: 'var(--text-secondary)',
+                      padding: '2px 10px 4px',
+                    }}
+                  >
+                    Proyectos
+                  </div>
+                  {results.projects.map((p) => {
+                    const idx = cursorIdx++;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`search-result-btn ${activeIndex === idx ? 'active' : ''}`}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          setNav({ kind: 'project', projectId: p.id });
+                          setSearchOpen(false);
                         }}
                       >
-                        {t.title}
-                      </span>
-                    </span>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                      {proj?.name}
-                    </span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <Hash size={15} color={p.color} aria-hidden="true" />
+                          <span>{p.name}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {results.filters.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <div
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 600,
+                      color: 'var(--text-secondary)',
+                      padding: '2px 10px 4px',
+                    }}
+                  >
+                    Filtros
+                  </div>
+                  {results.filters.map((f) => {
+                    const idx = cursorIdx++;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`search-result-btn ${activeIndex === idx ? 'active' : ''}`}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          setNav({ kind: 'filter', filterId: f.id });
+                          setSearchOpen(false);
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <Filter size={14} color={f.color} aria-hidden="true" />
+                          <span>{f.name}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {results.labels.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <div
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 600,
+                      color: 'var(--text-secondary)',
+                      padding: '2px 10px 4px',
+                    }}
+                  >
+                    Etiquetas
+                  </div>
+                  {results.labels.map((l) => {
+                    const idx = cursorIdx++;
+                    return (
+                      <button
+                        key={l.id}
+                        type="button"
+                        className={`search-result-btn ${activeIndex === idx ? 'active' : ''}`}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          setNav({ kind: 'label', labelId: l.id });
+                          setSearchOpen(false);
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <Tag size={14} color={l.color} aria-hidden="true" />
+                          <span>@{l.name}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div>
+                <div
+                  style={{
+                    fontSize: 'var(--text-sm)',
+                    fontWeight: 600,
+                    color: 'var(--text-secondary)',
+                    padding: '2px 10px 4px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span>Tareas</span>
+                  <span style={{ color: 'var(--text-tertiary)', fontWeight: 500 }}>
+                    {results.totalTasks > results.tasks.length
+                      ? `Mostrando ${results.tasks.length} de ${results.totalTasks}`
+                      : `${results.totalTasks}`}
+                  </span>
+                </div>
+                {results.tasks.length === 0 ? (
+                  <p
+                    style={{
+                      fontSize: 'var(--text-body)',
+                      color: 'var(--text-secondary)',
+                      padding: '12px 10px',
+                      margin: 0,
+                    }}
+                  >
+                    No se encontraron tareas para "{query}".
+                  </p>
+                ) : (
+                  results.tasks.map((t) => {
+                    const idx = cursorIdx++;
+                    const proj = data.projects.find((p) => p.id === t.projectId);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`search-result-btn ${activeIndex === idx ? 'active' : ''}`}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          setSelectedTaskId(t.id);
+                          setSearchOpen(false);
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <CheckCircle2
+                            size={15}
+                            color={t.completed ? 'var(--text-tertiary)' : PRIORITY_META[t.priority].color}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className="nav-item-label"
+                            style={{
+                              textDecoration: t.completed ? 'line-through' : 'none',
+                              color: t.completed ? 'var(--text-tertiary)' : undefined,
+                            }}
+                          >
+                            {t.title}
+                          </span>
+                        </span>
+                        <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-tertiary)' }}>
+                          {proj?.name}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

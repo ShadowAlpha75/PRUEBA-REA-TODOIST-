@@ -1,7 +1,16 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
-import {
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { User } from 'firebase/auth';
+import type {
   ActivityEvent,
+  CompletionRecord,
   CustomFilter,
   DriveAttachment,
   Label,
@@ -16,26 +25,65 @@ import {
   ViewPreference,
   WorkspaceData,
 } from '../types/models';
-import { generateId, getTodayStr } from '../lib/dateUtils';
+import {
+  generateId,
+  getTodayStr,
+  isReminderDue,
+  toLocalDateFromIso,
+} from '../lib/dateUtils';
 import { computeNextRecurrenceDate } from '../lib/nlpParser';
-import { applyKarmaForEvent } from '../lib/karmaEngine';
+import {
+  applyDailyOverduePenaltyIfNeeded,
+  applyKarmaDelta,
+  applyKarmaForEvent,
+  computeCompletionKarmaDelta,
+} from '../lib/karmaEngine';
+import { getDescendantProjectIds, wouldCreateProjectCycle } from '../lib/projectUtils';
+import { playSubtleCompletionFeedback } from '../lib/physics';
+import {
+  applyPwaUpdate as triggerPwaUpdate,
+  isIosDevice,
+  isStandalonePwa,
+  readInitialPwaAction,
+  registerServiceWorker,
+} from '../lib/pwa';
+import type { BeforeInstallPromptEvent } from '../lib/pwa';
 import { isFirebaseConfigured, logoutFirebase, subscribeToAuth } from '../services/firebase';
 import {
   cloudDeleteItem,
   cloudSaveSettings,
   cloudUploadFullWorkspace,
   cloudUpsertItem,
+  fetchCloudSnapshot,
   loadLocalWorkspace,
+  mergeWorkspaces,
   resetLocalWorkspace,
   saveLocalWorkspace,
   subscribeToCloudWorkspace,
 } from '../services/dataRepository';
+import type { CollectionKey } from '../services/dataRepository';
 
 export interface ToastItem {
   id: string;
   message: string;
   undoLabel?: string;
   onUndo?: () => void;
+}
+
+export interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  secondaryLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+  onSecondary?: () => void;
+}
+
+export interface PendingCloudMerge {
+  uid: string;
+  cloudData: WorkspaceData;
 }
 
 export interface CreateTaskPayload {
@@ -63,6 +111,12 @@ export type ProjectTemplateKey =
   | 'product-launch'
   | 'eisenhower';
 
+export interface UndoEntry {
+  id: string;
+  label: string;
+  undo: () => void;
+}
+
 export interface AppContextValue {
   data: WorkspaceData;
   nav: NavTarget;
@@ -70,24 +124,44 @@ export interface AppContextValue {
   selectedTaskId: string | null;
   setSelectedTaskId: (id: string | null) => void;
 
-  // Modales globales
+  // Selección por lotes
+  selectedTaskIds: Set<string>;
+  toggleSelectTask: (taskId: string, shiftKey?: boolean) => void;
+  clearSelection: () => void;
+  batchUpdateTasks: (patch: Partial<Task>) => void;
+  batchCompleteTasks: () => void;
+  batchDeleteTasks: () => void;
+
+  // Modales globales y confirmación
   quickAddOpen: boolean;
   quickAddDefaults: Partial<CreateTaskPayload> | null;
   openQuickAdd: (defaults?: Partial<CreateTaskPayload>) => void;
   closeQuickAdd: () => void;
-
   searchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
   cloudModalOpen: boolean;
   setCloudModalOpen: (open: boolean) => void;
   settingsModalOpen: boolean;
   setSettingsModalOpen: (open: boolean) => void;
+  installModalOpen: boolean;
+  setInstallModalOpen: (open: boolean) => void;
+  confirmDialog: ConfirmDialogState | null;
+  requestConfirm: (dialog: ConfirmDialogState) => void;
+  closeConfirmDialog: () => void;
+
+  // Pila de Escape y Deshacer global
+  pushEscapeHandler: (fn: () => void) => () => void;
+  handleTopEscape: () => boolean;
+  undoLastAction: () => boolean;
+  canUndo: boolean;
 
   // Estado nube Firebase
   firebaseConfigured: boolean;
   cloudUser: User | null;
   cloudSyncing: boolean;
   cloudError: string | null;
+  pendingCloudMerge: PendingCloudMerge | null;
+  resolveCloudMerge: (choice: 'merge' | 'cloud' | 'local') => Promise<void>;
   migrateLocalToCloud: () => Promise<void>;
   signOutCloud: () => Promise<void>;
 
@@ -95,12 +169,27 @@ export interface AppContextValue {
   driveToken: string | null;
   setDriveToken: (token: string | null) => void;
 
+  // PWA
+  canInstallPwa: boolean;
+  isInstalledPwa: boolean;
+  isIos: boolean;
+  isOffline: boolean;
+  pwaUpdateReady: boolean;
+  installPwa: () => Promise<'accepted' | 'dismissed' | 'unavailable'>;
+  applyPwaUpdate: () => void;
+
   // CRUD Tareas
   addTask: (payload: CreateTaskPayload) => Task;
   updateTask: (taskId: string, patch: Partial<Task>, logEdit?: boolean) => void;
+  reorderTask: (
+    taskId: string,
+    targetTaskId: string,
+    position: 'before' | 'after',
+    patch?: Partial<Task>
+  ) => void;
   toggleCompleteTask: (taskId: string) => void;
   deleteTask: (taskId: string) => void;
-  rescheduleOverdueTo: (dateStr: string) => void;
+  rescheduleOverdueTo: (dateStr: string, taskIds?: string[]) => void;
   addComment: (taskId: string, text: string) => void;
   deleteComment: (taskId: string, commentId: string) => void;
   addAttachment: (taskId: string, attachment: DriveAttachment) => void;
@@ -112,6 +201,7 @@ export interface AppContextValue {
     template?: ProjectTemplateKey
   ) => Project;
   updateProject: (projectId: string, patch: Partial<Project>) => void;
+  archiveProject: (projectId: string) => void;
   deleteProject: (projectId: string) => void;
   addSection: (projectId: string, name: string) => Section;
   updateSection: (sectionId: string, patch: Partial<Section>) => void;
@@ -140,35 +230,70 @@ export interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-const LABEL_AUTO_COLORS = ['#D1453B', '#EB8909', '#299438', '#158FAD', '#246FE0', '#6E56CF', '#B8256F'];
+const LABEL_AUTO_COLORS = [
+  '#c9382e',
+  '#b45309',
+  '#047857',
+  '#0e7490',
+  '#1d4ed8',
+  '#4338ca',
+  '#be123c',
+];
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [data, setData] = useState<WorkspaceData>(() => loadLocalWorkspace());
   const [nav, setNav] = useState<NavTarget>({ kind: 'today' });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set());
 
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddDefaults, setQuickAddDefaults] = useState<Partial<CreateTaskPayload> | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   const firebaseConfigured = isFirebaseConfigured();
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [pendingCloudMerge, setPendingCloudMerge] = useState<PendingCloudMerge | null>(null);
   const [driveToken, setDriveToken] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  // Estado PWA
+  const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(
+    null
+  );
+  const [isInstalledPwa, setIsInstalledPwa] = useState<boolean>(() => isStandalonePwa());
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [pwaUpdateReady, setPwaUpdateReady] = useState(false);
+  const isIos = useMemo(() => isIosDevice(), []);
+
+  // Pila de Undo global y pila de capas Escape
+  const undoStackRef = useRef<UndoEntry[]>([]);
+  const [canUndo, setCanUndo] = useState(false);
+  const escapeStackRef = useRef<Array<{ id: string; fn: () => void }>>([]);
 
   const dataRef = useRef(data);
   dataRef.current = data;
   const userRef = useRef<User | null>(cloudUser);
   userRef.current = cloudUser;
+  const unsubCloudRef = useRef<(() => void) | null>(null);
+  const overduePenaltyCheckedRef = useRef(false);
 
-  // Persistir siempre copia local (caché instantánea)
+  // Persistir copia local instantánea
   useEffect(() => {
     saveLocalWorkspace(data);
   }, [data]);
+
+  // Limpiar selección si cambia la vista principal
+  useEffect(() => {
+    setSelectedTaskIds(new Set());
+  }, [nav]);
 
   // Aplicar tema claro/oscuro/sistema en <html>
   useEffect(() => {
@@ -188,81 +313,145 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return undefined;
   }, [data.settings.theme]);
 
-  // Escuchar autenticación de Firebase y suscribirse a Firestore
+  // Registro de Service Worker, eventos de instalación PWA, estado offline y accesos directos
   useEffect(() => {
-    if (!firebaseConfigured) return undefined;
-    let unsubCloud: (() => void) | null = null;
+    const cleanupSw = registerServiceWorker(() => setPwaUpdateReady(true));
 
-    const unsubAuth = subscribeToAuth((user) => {
-      setCloudUser(user);
-      setCloudError(null);
-      if (unsubCloud) {
-        unsubCloud();
-        unsubCloud = null;
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setIsInstalledPwa(true);
+      setInstallPromptEvent(null);
+      setInstallModalOpen(false);
+    };
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+
+    const standaloneMq = window.matchMedia('(display-mode: standalone)');
+    const onDisplayModeChange = () => setIsInstalledPwa(isStandalonePwa());
+
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    standaloneMq.addEventListener('change', onDisplayModeChange);
+
+    // Leer accesos directos del manifiesto (?action=quick-add, ?view=today|upcoming|inbox)
+    const initialAction = readInitialPwaAction();
+    if (initialAction.view) {
+      setNav({ kind: initialAction.view });
+    }
+    if (initialAction.openQuickAdd) {
+      setQuickAddOpen(true);
+    }
+    if (initialAction.view || initialAction.openQuickAdd) {
+      try {
+        window.history.replaceState({}, '', window.location.pathname);
+      } catch {
+        // Ignorar si history.replaceState no está permitido
       }
-      if (user) {
-        setCloudSyncing(true);
-        unsubCloud = subscribeToCloudWorkspace(user.uid, {
-          onUpdate: (partial) => {
-            setData((prev) => ({ ...prev, ...partial }));
-            setCloudSyncing(false);
-          },
-          onInitialEmpty: () => {
-            setCloudSyncing(false);
-            void cloudUploadFullWorkspace(user.uid, dataRef.current).catch((err: Error) => {
-              setCloudError(err.message);
-            });
-          },
-          onError: (err) => {
-            setCloudError(err.message);
-            setCloudSyncing(false);
-          },
-        });
-      } else {
-        setCloudSyncing(false);
-      }
-    });
+    }
 
     return () => {
-      unsubAuth();
-      if (unsubCloud) unsubCloud();
+      cleanupSw();
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      standaloneMq.removeEventListener('change', onDisplayModeChange);
     };
-  }, [firebaseConfigured]);
+  }, []);
+
+  const installPwa = useCallback(async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
+    if (!installPromptEvent) return 'unavailable';
+    try {
+      await installPromptEvent.prompt();
+      const { outcome } = await installPromptEvent.userChoice;
+      if (outcome === 'accepted') {
+        setInstallPromptEvent(null);
+        setIsInstalledPwa(true);
+      }
+      return outcome;
+    } catch {
+      return 'unavailable';
+    }
+  }, [installPromptEvent]);
+
+  const applyPwaUpdate = useCallback(() => {
+    triggerPwaUpdate();
+  }, []);
+
+  const pushEscapeHandler = useCallback((fn: () => void) => {
+    const id = generateId('esc');
+    escapeStackRef.current.push({ id, fn });
+    return () => {
+      escapeStackRef.current = escapeStackRef.current.filter((entry) => entry.id !== id);
+    };
+  }, []);
+
+  const handleTopEscape = useCallback((): boolean => {
+    const stack = escapeStackRef.current;
+    if (stack.length === 0) return false;
+    const top = stack[stack.length - 1];
+    top.fn();
+    return true;
+  }, []);
+
+  const pushUndo = useCallback((label: string, undo: () => void): (() => void) => {
+    const id = generateId('undo');
+    let executed = false;
+    const runOnce = () => {
+      if (executed) return;
+      executed = true;
+      undoStackRef.current = undoStackRef.current.filter((entry) => entry.id !== id);
+      setCanUndo(undoStackRef.current.length > 0);
+      undo();
+    };
+    undoStackRef.current = [...undoStackRef.current.slice(-19), { id, label, undo: runOnce }];
+    setCanUndo(true);
+    return runOnce;
+  }, []);
 
   const pushToast = useCallback((message: string, undoLabel?: string, onUndo?: () => void) => {
     const id = generateId('toast');
     setToasts((prev) => [...prev.slice(-2), { id, message, undoLabel, onUndo }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5200);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const syncUpsert = useCallback(
-    <T extends { id: string }>(
-      col: 'projects' | 'sections' | 'tasks' | 'labels' | 'filters' | 'activity',
-      item: T
-    ) => {
-      const uid = userRef.current?.uid;
-      if (uid) {
-        void cloudUpsertItem(uid, col, item).catch((err: Error) => setCloudError(err.message));
-      }
-    },
-    []
-  );
+  const undoLastAction = useCallback((): boolean => {
+    const last = undoStackRef.current[undoStackRef.current.length - 1];
+    if (!last) return false;
+    last.undo();
+    pushToast(`Deshecho: ${last.label}`);
+    return true;
+  }, [pushToast]);
 
-  const syncDelete = useCallback(
-    (col: 'projects' | 'sections' | 'tasks' | 'labels' | 'filters' | 'activity', id: string) => {
-      const uid = userRef.current?.uid;
-      if (uid) {
-        void cloudDeleteItem(uid, col, id).catch((err: Error) => setCloudError(err.message));
-      }
-    },
-    []
-  );
+  const requestConfirm = useCallback((dialog: ConfirmDialogState) => {
+    setConfirmDialog(dialog);
+  }, []);
+
+  const closeConfirmDialog = useCallback(() => {
+    setConfirmDialog(null);
+  }, []);
+
+  const syncUpsert = useCallback(<T extends { id: string }>(col: CollectionKey, item: T) => {
+    const uid = userRef.current?.uid;
+    if (uid) {
+      void cloudUpsertItem(uid, col, item).catch((err: Error) => setCloudError(err.message));
+    }
+  }, []);
+
+  const syncDelete = useCallback((col: CollectionKey, id: string) => {
+    const uid = userRef.current?.uid;
+    if (uid) {
+      void cloudDeleteItem(uid, col, id).catch((err: Error) => setCloudError(err.message));
+    }
+  }, []);
 
   const syncSettings = useCallback((settings: UserSettings) => {
     const uid = userRef.current?.uid;
@@ -271,12 +460,132 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  // Aplicar penalización diaria idempotente por tareas con 5+ días de retraso
+  useEffect(() => {
+    if (overduePenaltyCheckedRef.current) return;
+    overduePenaltyCheckedRef.current = true;
+    const res = applyDailyOverduePenaltyIfNeeded(dataRef.current);
+    if (res.updated) {
+      setData((prev) => ({ ...prev, settings: res.settings }));
+      syncSettings(res.settings);
+      if (res.penaltyApplied > 0) {
+        pushToast(`Karma ajustado (-${res.penaltyApplied}) por tareas con 5 o más días de retraso`);
+      }
+    }
+  }, [pushToast, syncSettings]);
+
+  const startCloudSubscription = useCallback((uid: string) => {
+    if (unsubCloudRef.current) {
+      unsubCloudRef.current();
+      unsubCloudRef.current = null;
+    }
+    unsubCloudRef.current = subscribeToCloudWorkspace(uid, {
+      onUpdate: (partial) => {
+        setData((prev) => ({ ...prev, ...partial }));
+        setCloudSyncing(false);
+      },
+      onError: (err) => {
+        setCloudError(err.message);
+        setCloudSyncing(false);
+      },
+    });
+  }, []);
+
+  // Escuchar autenticación Firebase y resolver fusión sin sobrescribir silenciosamente
+  useEffect(() => {
+    if (!firebaseConfigured) return undefined;
+
+    const unsubAuth = subscribeToAuth((user) => {
+      setCloudUser(user);
+      setCloudError(null);
+      if (unsubCloudRef.current) {
+        unsubCloudRef.current();
+        unsubCloudRef.current = null;
+      }
+      if (!user) {
+        setPendingCloudMerge(null);
+        setCloudSyncing(false);
+        return;
+      }
+
+      setCloudSyncing(true);
+      void (async () => {
+        try {
+          const snapshot = await fetchCloudSnapshot(user.uid);
+          if (!snapshot) {
+            // La nube está vacía: no subir tareas demo en silencio; ofrecer al usuario subirlas
+            setPendingCloudMerge(null);
+            startCloudSubscription(user.uid);
+            setCloudSyncing(false);
+            return;
+          }
+          const local = dataRef.current;
+          const localHasMeaningfulData = local.tasks.length > 0 || local.projects.length > 1;
+          if (localHasMeaningfulData) {
+            setPendingCloudMerge({ uid: user.uid, cloudData: snapshot });
+            setCloudModalOpen(true);
+            setCloudSyncing(false);
+          } else {
+            setData(snapshot);
+            saveLocalWorkspace(snapshot);
+            startCloudSubscription(user.uid);
+            setCloudSyncing(false);
+          }
+        } catch (err) {
+          setCloudError(err instanceof Error ? err.message : 'Error al conectar con la nube.');
+          setCloudSyncing(false);
+        }
+      })();
+    });
+
+    return () => {
+      unsubAuth();
+      if (unsubCloudRef.current) {
+        unsubCloudRef.current();
+        unsubCloudRef.current = null;
+      }
+    };
+  }, [firebaseConfigured, startCloudSubscription]);
+
+  const resolveCloudMerge = useCallback(
+    async (choice: 'merge' | 'cloud' | 'local') => {
+      const pending = pendingCloudMerge;
+      if (!pending) return;
+      setCloudSyncing(true);
+      setCloudError(null);
+      try {
+        if (choice === 'cloud') {
+          setData(pending.cloudData);
+          saveLocalWorkspace(pending.cloudData);
+          pushToast('Datos cargados desde tu cuenta en la nube');
+        } else if (choice === 'merge') {
+          const merged = mergeWorkspaces(dataRef.current, pending.cloudData);
+          setData(merged);
+          saveLocalWorkspace(merged);
+          await cloudUploadFullWorkspace(pending.uid, merged, false);
+          pushToast('Datos locales y de la nube combinados correctamente');
+        } else {
+          await cloudUploadFullWorkspace(pending.uid, dataRef.current, true);
+          pushToast('Tus datos locales se han subido a la nube');
+        }
+        setPendingCloudMerge(null);
+        startCloudSubscription(pending.uid);
+      } catch (err) {
+        setCloudError(err instanceof Error ? err.message : 'No se pudo sincronizar la fusión.');
+      } finally {
+        setCloudSyncing(false);
+      }
+    },
+    [pendingCloudMerge, pushToast, startCloudSubscription]
+  );
+
   const logActivity = useCallback(
     (
       type: ActivityEvent['type'],
       task: Pick<Task, 'id' | 'title' | 'projectId'>,
       details?: string,
-      advanced = false
+      advanced = false,
+      exactUndoDelta?: number
     ) => {
       const proj = dataRef.current.projects.find((p) => p.id === task.projectId);
       const event: ActivityEvent = {
@@ -290,7 +599,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         timestamp: new Date().toISOString(),
       };
       setData((prev) => {
-        const nextSettings = applyKarmaForEvent(prev.settings, type, advanced);
+        const nextSettings = applyKarmaForEvent(
+          prev.settings,
+          type,
+          advanced,
+          new Date(),
+          exactUndoDelta
+        );
         syncSettings(nextSettings);
         return {
           ...prev,
@@ -299,35 +614,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
       syncUpsert('activity', event);
+      return event;
     },
     [syncSettings, syncUpsert]
   );
 
-  // Revisión periódica de recordatorios en la sesión activa
+  // Revisión de recordatorios vencidos al abrir, cada 20 s y al volver a la pestaña
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const checkReminders = () => {
       const now = new Date();
-      const today = getTodayStr(now);
-      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const updatedTasks: Task[] = [];
+
       for (const task of dataRef.current.tasks) {
-        if (task.completed) continue;
-        for (const rem of task.reminders) {
-          if (!rem.notified && rem.date === today && rem.time === hhmm) {
+        if (task.completed || task.reminders.length === 0) continue;
+        let touched = false;
+        const nextReminders = task.reminders.map((rem) => {
+          if (!rem.notified && isReminderDue(rem.date, rem.time, now)) {
+            touched = true;
             pushToast(`Recordatorio: ${task.title}`);
-            const nextReminders = task.reminders.map((r) =>
-              r.id === rem.id ? { ...r, notified: true } : r
-            );
-            const updated = { ...task, reminders: nextReminders, updatedAt: new Date().toISOString() };
-            setData((prev) => ({
-              ...prev,
-              tasks: prev.tasks.map((t) => (t.id === task.id ? updated : t)),
-            }));
-            syncUpsert('tasks', updated);
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              try {
+                new Notification('Tasks Done', {
+                  body: task.title,
+                  tag: `rem-${task.id}-${rem.id}`,
+                });
+              } catch {
+                // Silenciar si el navegador bloquea notificaciones fuera de SW
+              }
+            }
+            return { ...rem, notified: true };
           }
+          return rem;
+        });
+        if (touched) {
+          updatedTasks.push({
+            ...task,
+            reminders: nextReminders,
+            updatedAt: now.toISOString(),
+          });
         }
       }
-    }, 30_000);
-    return () => window.clearInterval(timer);
+
+      if (updatedTasks.length > 0) {
+        const map = new Map(updatedTasks.map((t) => [t.id, t]));
+        setData((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => map.get(t.id) ?? t),
+        }));
+        updatedTasks.forEach((t) => syncUpsert('tasks', t));
+      }
+    };
+
+    checkReminders();
+    const timer = window.setInterval(checkReminders, 20_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkReminders();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [pushToast, syncUpsert]);
 
   const openQuickAdd = useCallback((defaults?: Partial<CreateTaskPayload>) => {
@@ -338,6 +685,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeQuickAdd = useCallback(() => {
     setQuickAddOpen(false);
     setQuickAddDefaults(null);
+  }, []);
+
+  const toggleSelectTask = useCallback((taskId: string, shiftKey = false) => {
+    setSelectedTaskIds((prev) => {
+      const next = new Set(prev);
+      if (!shiftKey && prev.size === 0) {
+        next.add(taskId);
+        return next;
+      }
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedTaskIds(new Set());
   }, []);
 
   const addLabel = useCallback(
@@ -376,7 +740,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const lbl: Label = {
               id: generateId('lbl'),
               name: clean,
-              color: LABEL_AUTO_COLORS[(dataRef.current.labels.length + i) % LABEL_AUTO_COLORS.length],
+              color:
+                LABEL_AUTO_COLORS[(dataRef.current.labels.length + i) % LABEL_AUTO_COLORS.length],
               isFavorite: false,
               order: dataRef.current.labels.length + i,
             };
@@ -388,6 +753,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const projectId = payload.projectId || 'inbox';
+      const maxOrder = dataRef.current.tasks.reduce((acc, t) => Math.max(acc, t.order), -1);
       const task: Task = {
         id: generateId('task'),
         title: payload.title.trim(),
@@ -407,7 +773,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         comments: [],
         completed: false,
         completedAt: null,
-        order: dataRef.current.tasks.length,
+        order: maxOrder + 1,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -434,7 +800,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (taskId: string, patch: Partial<Task>, logEdit = false) => {
       const existing = dataRef.current.tasks.find((t) => t.id === taskId);
       if (!existing) return;
-      const updated: Task = { ...existing, ...patch, updatedAt: new Date().toISOString() };
+
+      // Si cambia la fecha de vencimiento, trasladar recordatorios aún no notificados
+      let nextReminders = patch.reminders ?? existing.reminders;
+      if (
+        patch.dueDate !== undefined &&
+        patch.dueDate !== null &&
+        patch.dueDate !== existing.dueDate &&
+        patch.reminders === undefined &&
+        existing.reminders.length > 0
+      ) {
+        nextReminders = existing.reminders.map((r) =>
+          !r.notified && (!existing.dueDate || r.date === existing.dueDate)
+            ? { ...r, date: patch.dueDate as string }
+            : r
+        );
+      }
+
+      const updated: Task = {
+        ...existing,
+        ...patch,
+        reminders: nextReminders,
+        updatedAt: new Date().toISOString(),
+      };
       setData((prev) => ({
         ...prev,
         tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
@@ -447,133 +835,531 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [logActivity, syncUpsert]
   );
 
+  const reorderTask = useCallback(
+    (
+      taskId: string,
+      targetTaskId: string,
+      position: 'before' | 'after',
+      patch?: Partial<Task>
+    ) => {
+      if (taskId === targetTaskId) return;
+      const all = dataRef.current.tasks;
+      const dragged = all.find((t) => t.id === taskId);
+      const target = all.find((t) => t.id === targetTaskId);
+      if (!dragged || !target) return;
+
+      const sorted = [...all].sort((a, b) => a.order - b.order).filter((t) => t.id !== taskId);
+      const targetIdx = sorted.findIndex((t) => t.id === targetTaskId);
+      if (targetIdx < 0) return;
+
+      const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+      const movedTask: Task = {
+        ...dragged,
+        ...(patch ?? {}),
+        updatedAt: new Date().toISOString(),
+      };
+      sorted.splice(insertIdx, 0, movedTask);
+
+      const changed: Task[] = [];
+      const reindexed = sorted.map((t, idx) => {
+        if (t.id === taskId || t.order !== idx) {
+          const next = { ...t, order: idx };
+          changed.push(next);
+          return next;
+        }
+        return t;
+      });
+
+      setData((prev) => ({ ...prev, tasks: reindexed }));
+      changed.forEach((t) => syncUpsert('tasks', t));
+    },
+    [syncUpsert]
+  );
+
+  const checkGoalReachedAndUpdate = useCallback(
+    (completedAtIso: string, dailyGoal: number, settingsNow: UserSettings) => {
+      const today = toLocalDateFromIso(completedAtIso);
+      const doneTodayCount =
+        dataRef.current.completions.filter((c) => toLocalDateFromIso(c.completedAt) === today)
+          .length + 1;
+      const reached = dailyGoal > 0 && doneTodayCount >= dailyGoal;
+      return {
+        settings: applyKarmaDelta(settingsNow, 0, { goalReached: reached }, new Date(), true),
+        celebrate: settingsNow.celebrationsEnabled && dailyGoal > 0 && doneTodayCount === dailyGoal,
+        doneTodayCount,
+      };
+    },
+    []
+  );
+
   const toggleCompleteTask = useCallback(
     (taskId: string) => {
       const existing = dataRef.current.tasks.find((t) => t.id === taskId);
       if (!existing) return;
 
-      // Tarea recurrente: avanzar a la siguiente fecha en lugar de archivarla
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const { soundEnabled, hapticsEnabled, dailyGoal } = dataRef.current.settings;
+
+      // Tarea recurrente: avanzar fecha, desplazar recordatorios, reiniciar subtareas y registrar CompletionRecord
       if (!existing.completed && existing.recurrence) {
+        playSubtleCompletionFeedback(soundEnabled, hapticsEnabled);
         const nextDate = computeNextRecurrenceDate(existing.dueDate, existing.recurrence);
-        const prevSnapshot = { ...existing };
-        const updated: Task = {
+        const prevTaskSnapshot: Task = {
+          ...existing,
+          reminders: existing.reminders.map((r) => ({ ...r })),
+        };
+        const completedSubtasks = dataRef.current.tasks.filter(
+          (t) => t.parentId === existing.id && t.completed
+        );
+        const prevSubtaskSnapshots = completedSubtasks.map((s) => ({ ...s }));
+        const resetSubtasks = completedSubtasks.map((s) => ({
+          ...s,
+          completed: false,
+          completedAt: null,
+          updatedAt: nowIso,
+        }));
+        const resetIds = new Set(resetSubtasks.map((s) => s.id));
+
+        const nextReminders = existing.reminders.map((r) => ({
+          ...r,
+          date: nextDate,
+          notified: false,
+        }));
+        const updatedTask: Task = {
           ...existing,
           dueDate: nextDate,
-          updatedAt: new Date().toISOString(),
+          reminders: nextReminders,
+          updatedAt: nowIso,
         };
+
+        const karmaDelta = computeCompletionKarmaDelta(true);
+        const compRec: CompletionRecord = {
+          id: generateId('cmp'),
+          taskId: existing.id,
+          projectId: existing.projectId,
+          completedAt: nowIso,
+          karmaDelta,
+          isRecurring: true,
+        };
+
+        const proj = dataRef.current.projects.find((p) => p.id === existing.projectId);
+        const actEvent: ActivityEvent = {
+          id: generateId('act'),
+          type: 'task_completed',
+          taskId: existing.id,
+          taskTitle: existing.title,
+          projectId: existing.projectId,
+          projectName: proj?.name ?? 'Buzón',
+          details: `Reprogramada para ${nextDate}`,
+          timestamp: nowIso,
+        };
+
+        const withKarma = applyKarmaDelta(
+          dataRef.current.settings,
+          karmaDelta,
+          { completedInc: 1, advancedInc: 1 },
+          now
+        );
+        const goalRes = checkGoalReachedAndUpdate(nowIso, dailyGoal, withKarma);
+
         setData((prev) => ({
           ...prev,
-          tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
+          tasks: prev.tasks.map((t) => {
+            if (t.id === taskId) return updatedTask;
+            if (resetIds.has(t.id)) {
+              return resetSubtasks.find((s) => s.id === t.id) ?? t;
+            }
+            return t;
+          }),
+          completions: [...prev.completions, compRec],
+          activity: [actEvent, ...prev.activity].slice(0, 400),
+          settings: goalRes.settings,
         }));
-        syncUpsert('tasks', updated);
-        logActivity('task_completed', existing, `Reprogramada para ${nextDate}`, true);
-        pushToast(`Completada · siguiente vez: ${nextDate}`, 'Deshacer', () => {
-          setData((prev) => ({
-            ...prev,
-            tasks: prev.tasks.map((t) => (t.id === taskId ? prevSnapshot : t)),
-          }));
-          syncUpsert('tasks', prevSnapshot);
+
+        syncSettings(goalRes.settings);
+        syncUpsert('tasks', updatedTask);
+        resetSubtasks.forEach((s) => syncUpsert('tasks', s));
+        syncUpsert('completions', compRec);
+        syncUpsert('activity', actEvent);
+        if (goalRes.celebrate) {
+          pushToast(`Meta diaria alcanzada (${goalRes.doneTodayCount}/${dailyGoal}). Buen trabajo.`);
+        }
+
+        const undoFn = pushUndo(`completar "${existing.title}"`, () => {
+          const subMap = new Map(prevSubtaskSnapshots.map((s) => [s.id, s]));
+          setData((prev) => {
+            const revertedSettings = applyKarmaDelta(
+              prev.settings,
+              -karmaDelta,
+              { completedInc: -1, advancedInc: -1 },
+              now,
+              true
+            );
+            syncSettings(revertedSettings);
+            return {
+              ...prev,
+              tasks: prev.tasks.map((t) => {
+                if (t.id === taskId) return prevTaskSnapshot;
+                return subMap.get(t.id) ?? t;
+              }),
+              completions: prev.completions.filter((c) => c.id !== compRec.id),
+              activity: prev.activity.filter((a) => a.id !== actEvent.id),
+              settings: revertedSettings,
+            };
+          });
+          syncUpsert('tasks', prevTaskSnapshot);
+          prevSubtaskSnapshots.forEach((s) => syncUpsert('tasks', s));
+          syncDelete('completions', compRec.id);
+          syncDelete('activity', actEvent.id);
         });
+
+        pushToast(`Completada. Siguiente vez: ${nextDate}`, 'Deshacer', undoFn);
         return;
       }
 
       const completing = !existing.completed;
+      if (completing) {
+        playSubtleCompletionFeedback(soundEnabled, hapticsEnabled);
+      }
+
       const updated: Task = {
         ...existing,
         completed: completing,
-        completedAt: completing ? new Date().toISOString() : null,
-        updatedAt: new Date().toISOString(),
+        completedAt: completing ? nowIso : null,
+        updatedAt: nowIso,
       };
 
-      setData((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
-      }));
-      syncUpsert('tasks', updated);
-      logActivity(
-        completing ? 'task_completed' : 'task_uncompleted',
-        updated,
-        undefined,
-        completing && (existing.labelIds.length > 0 || Boolean(existing.deadline))
-      );
+      const usedAdvanced =
+        completing && (existing.labelIds.length > 0 || Boolean(existing.deadline));
+      const karmaDelta = completing ? computeCompletionKarmaDelta(usedAdvanced) : 0;
 
       if (completing) {
-        pushToast(`1 tarea completada`, 'Deshacer', () => {
-          const reverted: Task = { ...updated, completed: false, completedAt: null };
+        const compRec: CompletionRecord = {
+          id: generateId('cmp'),
+          taskId: existing.id,
+          projectId: existing.projectId,
+          completedAt: nowIso,
+          karmaDelta,
+          isRecurring: false,
+        };
+        const proj = dataRef.current.projects.find((p) => p.id === existing.projectId);
+        const actEvent: ActivityEvent = {
+          id: generateId('act'),
+          type: 'task_completed',
+          taskId: existing.id,
+          taskTitle: existing.title,
+          projectId: existing.projectId,
+          projectName: proj?.name ?? 'Buzón',
+          timestamp: nowIso,
+        };
+
+        const withKarma = applyKarmaDelta(
+          dataRef.current.settings,
+          karmaDelta,
+          { completedInc: 1, advancedInc: usedAdvanced ? 1 : 0 },
+          now
+        );
+        const goalRes = checkGoalReachedAndUpdate(nowIso, dailyGoal, withKarma);
+
+        setData((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
+          completions: [...prev.completions, compRec],
+          activity: [actEvent, ...prev.activity].slice(0, 400),
+          settings: goalRes.settings,
+        }));
+
+        syncSettings(goalRes.settings);
+        syncUpsert('tasks', updated);
+        syncUpsert('completions', compRec);
+        syncUpsert('activity', actEvent);
+        if (goalRes.celebrate) {
+          pushToast(`Meta diaria alcanzada (${goalRes.doneTodayCount}/${dailyGoal}). Buen trabajo.`);
+        }
+
+        const undoFn = pushUndo(`completar "${existing.title}"`, () => {
+          const reverted: Task = {
+            ...updated,
+            completed: false,
+            completedAt: null,
+            updatedAt: new Date().toISOString(),
+          };
+          const revertedSettings = applyKarmaDelta(
+            dataRef.current.settings,
+            -karmaDelta,
+            { completedInc: -1, advancedInc: usedAdvanced ? -1 : 0 },
+            now,
+            true
+          );
           setData((prev) => ({
             ...prev,
             tasks: prev.tasks.map((t) => (t.id === taskId ? reverted : t)),
+            completions: prev.completions.filter((c) => c.id !== compRec.id),
+            activity: prev.activity.filter((a) => a.id !== actEvent.id),
+            settings: revertedSettings,
           }));
+          syncSettings(revertedSettings);
           syncUpsert('tasks', reverted);
-          logActivity('task_uncompleted', reverted);
+          syncDelete('completions', compRec.id);
+          syncDelete('activity', actEvent.id);
         });
 
-        // Celebración opcional si se alcanza la meta diaria
-        if (dataRef.current.settings.celebrationsEnabled && dataRef.current.settings.dailyGoal > 0) {
-          const today = getTodayStr();
-          const doneToday =
-            dataRef.current.tasks.filter(
-              (t) => t.completed && t.completedAt && getTodayStr(new Date(t.completedAt)) === today
-            ).length + 1;
-          if (doneToday === dataRef.current.settings.dailyGoal) {
-            pushToast(`Meta diaria alcanzada (${doneToday}/${doneToday}). Buen trabajo.`);
-          }
-        }
+        pushToast('1 tarea completada', 'Deshacer', undoFn);
+      } else {
+        // Reabrir tarea manualmente: revertir el último CompletionRecord exacto
+        const lastRecord = [...dataRef.current.completions]
+          .reverse()
+          .find((c) => c.taskId === taskId);
+        const exactUndoDelta = lastRecord?.karmaDelta ?? computeCompletionKarmaDelta(false);
+
+        setData((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
+          completions: lastRecord
+            ? prev.completions.filter((c) => c.id !== lastRecord.id)
+            : prev.completions,
+        }));
+        syncUpsert('tasks', updated);
+        if (lastRecord) syncDelete('completions', lastRecord.id);
+        logActivity('task_uncompleted', updated, undefined, false, exactUndoDelta);
       }
     },
-    [logActivity, pushToast, syncUpsert]
+    [
+      checkGoalReachedAndUpdate,
+      logActivity,
+      pushToast,
+      pushUndo,
+      syncDelete,
+      syncSettings,
+      syncUpsert,
+    ]
   );
 
   const deleteTask = useCallback(
     (taskId: string) => {
       const target = dataRef.current.tasks.find((t) => t.id === taskId);
       if (!target) return;
-      const removed = dataRef.current.tasks.filter((t) => t.id === taskId || t.parentId === taskId);
+      const removed = dataRef.current.tasks.filter(
+        (t) => t.id === taskId || t.parentId === taskId
+      );
       const removedIds = new Set(removed.map((t) => t.id));
 
       setData((prev) => ({
         ...prev,
         tasks: prev.tasks.filter((t) => !removedIds.has(t.id)),
       }));
+      setSelectedTaskIds((prev) => {
+        const next = new Set(prev);
+        removedIds.forEach((id) => next.delete(id));
+        return next;
+      });
       if (selectedTaskId && removedIds.has(selectedTaskId)) {
         setSelectedTaskId(null);
       }
       removed.forEach((t) => syncDelete('tasks', t.id));
       logActivity('task_deleted', target);
 
-      pushToast(`Tarea eliminada`, 'Deshacer', () => {
+      const undoFn = pushUndo(`eliminar "${target.title}"`, () => {
         setData((prev) => ({
           ...prev,
           tasks: [...prev.tasks, ...removed],
         }));
         removed.forEach((t) => syncUpsert('tasks', t));
       });
+      pushToast('Tarea eliminada', 'Deshacer', undoFn);
     },
-    [logActivity, pushToast, selectedTaskId, syncDelete, syncUpsert]
+    [logActivity, pushToast, pushUndo, selectedTaskId, syncDelete, syncUpsert]
   );
 
-  const rescheduleOverdueTo = useCallback(
-    (dateStr: string) => {
-      const now = new Date();
-      const today = getTodayStr(now);
-      const updatedTasks: Task[] = [];
+  const batchUpdateTasks = useCallback(
+    (patch: Partial<Task>) => {
+      const ids = Array.from(selectedTaskIds);
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      const prevSnapshots = dataRef.current.tasks
+        .filter((t) => idSet.has(t.id))
+        .map((t) => ({ ...t }));
+      const nowIso = new Date().toISOString();
+      const updatedList: Task[] = [];
+
       setData((prev) => ({
         ...prev,
         tasks: prev.tasks.map((t) => {
-          if (!t.completed && t.dueDate && t.dueDate < today) {
-            const u = { ...t, dueDate: dateStr, updatedAt: now.toISOString() };
-            updatedTasks.push(u);
-            return u;
-          }
-          return t;
+          if (!idSet.has(t.id)) return t;
+          const next = { ...t, ...patch, updatedAt: nowIso };
+          updatedList.push(next);
+          return next;
         }),
       }));
-      updatedTasks.forEach((t) => syncUpsert('tasks', t));
-      if (updatedTasks.length > 0) {
-        pushToast(`${updatedTasks.length} tarea(s) reprogramadas para ${dateStr}`);
-      }
+      updatedList.forEach((t) => syncUpsert('tasks', t));
+
+      const undoFn = pushUndo(`editar ${ids.length} tareas`, () => {
+        const map = new Map(prevSnapshots.map((t) => [t.id, t]));
+        setData((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => map.get(t.id) ?? t),
+        }));
+        prevSnapshots.forEach((t) => syncUpsert('tasks', t));
+      });
+      pushToast(`${ids.length} tareas actualizadas`, 'Deshacer', undoFn);
+      setSelectedTaskIds(new Set());
     },
-    [pushToast, syncUpsert]
+    [pushToast, pushUndo, selectedTaskIds, syncUpsert]
+  );
+
+  const batchCompleteTasks = useCallback(() => {
+    const ids = Array.from(selectedTaskIds);
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const prevSnapshots = dataRef.current.tasks
+      .filter((t) => idSet.has(t.id) && !t.completed)
+      .map((t) => ({ ...t }));
+    if (prevSnapshots.length === 0) {
+      setSelectedTaskIds(new Set());
+      return;
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const { soundEnabled, hapticsEnabled } = dataRef.current.settings;
+    playSubtleCompletionFeedback(soundEnabled, hapticsEnabled);
+
+    const addedCompletions: CompletionRecord[] = [];
+    const updatedTasks: Task[] = [];
+    let totalKarma = 0;
+
+    for (const t of prevSnapshots) {
+      if (t.recurrence) {
+        const nextDate = computeNextRecurrenceDate(t.dueDate, t.recurrence);
+        updatedTasks.push({
+          ...t,
+          dueDate: nextDate,
+          reminders: t.reminders.map((r) => ({ ...r, date: nextDate, notified: false })),
+          updatedAt: nowIso,
+        });
+      } else {
+        updatedTasks.push({ ...t, completed: true, completedAt: nowIso, updatedAt: nowIso });
+      }
+      const delta = computeCompletionKarmaDelta(Boolean(t.recurrence) || t.labelIds.length > 0);
+      totalKarma += delta;
+      addedCompletions.push({
+        id: generateId('cmp'),
+        taskId: t.id,
+        projectId: t.projectId,
+        completedAt: nowIso,
+        karmaDelta: delta,
+        isRecurring: Boolean(t.recurrence),
+      });
+    }
+
+    const updMap = new Map(updatedTasks.map((t) => [t.id, t]));
+    const addedCmpIds = new Set(addedCompletions.map((c) => c.id));
+
+    setData((prev) => {
+      const nextSettings = applyKarmaDelta(
+        prev.settings,
+        totalKarma,
+        { completedInc: addedCompletions.length },
+        now
+      );
+      syncSettings(nextSettings);
+      return {
+        ...prev,
+        tasks: prev.tasks.map((t) => updMap.get(t.id) ?? t),
+        completions: [...prev.completions, ...addedCompletions],
+        settings: nextSettings,
+      };
+    });
+    updatedTasks.forEach((t) => syncUpsert('tasks', t));
+    addedCompletions.forEach((c) => syncUpsert('completions', c));
+
+    const undoFn = pushUndo(`completar ${updatedTasks.length} tareas`, () => {
+      const snapMap = new Map(prevSnapshots.map((t) => [t.id, t]));
+      setData((prev) => {
+        const revertedSettings = applyKarmaDelta(
+          prev.settings,
+          -totalKarma,
+          { completedInc: -addedCompletions.length },
+          now,
+          true
+        );
+        syncSettings(revertedSettings);
+        return {
+          ...prev,
+          tasks: prev.tasks.map((t) => snapMap.get(t.id) ?? t),
+          completions: prev.completions.filter((c) => !addedCmpIds.has(c.id)),
+          settings: revertedSettings,
+        };
+      });
+      prevSnapshots.forEach((t) => syncUpsert('tasks', t));
+      addedCompletions.forEach((c) => syncDelete('completions', c.id));
+    });
+
+    pushToast(`${updatedTasks.length} tareas completadas`, 'Deshacer', undoFn);
+    setSelectedTaskIds(new Set());
+  }, [pushToast, pushUndo, selectedTaskIds, syncDelete, syncSettings, syncUpsert]);
+
+  const batchDeleteTasks = useCallback(() => {
+    const ids = Array.from(selectedTaskIds);
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const removed = dataRef.current.tasks.filter(
+      (t) => idSet.has(t.id) || (t.parentId && idSet.has(t.parentId))
+    );
+    const removedIds = new Set(removed.map((t) => t.id));
+
+    setData((prev) => ({
+      ...prev,
+      tasks: prev.tasks.filter((t) => !removedIds.has(t.id)),
+    }));
+    if (selectedTaskId && removedIds.has(selectedTaskId)) {
+      setSelectedTaskId(null);
+    }
+    removed.forEach((t) => syncDelete('tasks', t.id));
+    setSelectedTaskIds(new Set());
+
+    const undoFn = pushUndo(`eliminar ${removed.length} tareas`, () => {
+      setData((prev) => ({ ...prev, tasks: [...prev.tasks, ...removed] }));
+      removed.forEach((t) => syncUpsert('tasks', t));
+    });
+    pushToast(`${removed.length} tareas eliminadas`, 'Deshacer', undoFn);
+  }, [pushToast, pushUndo, selectedTaskId, selectedTaskIds, syncDelete, syncUpsert]);
+
+  const rescheduleOverdueTo = useCallback(
+    (dateStr: string, taskIds?: string[]) => {
+      const now = new Date();
+      const today = getTodayStr(now);
+      const scope = taskIds ? new Set(taskIds) : null;
+      const prevSnapshots: Task[] = [];
+      const updatedTasks: Task[] = [];
+
+      for (const t of dataRef.current.tasks) {
+        if (t.completed || !t.dueDate || t.dueDate >= today) continue;
+        if (scope && !scope.has(t.id)) continue;
+        prevSnapshots.push({ ...t });
+        updatedTasks.push({ ...t, dueDate: dateStr, updatedAt: now.toISOString() });
+      }
+
+      if (updatedTasks.length === 0) return;
+      const updMap = new Map(updatedTasks.map((t) => [t.id, t]));
+      setData((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => updMap.get(t.id) ?? t),
+      }));
+      updatedTasks.forEach((t) => syncUpsert('tasks', t));
+
+      const undoFn = pushUndo(`reprogramar ${updatedTasks.length} tareas`, () => {
+        const snapMap = new Map(prevSnapshots.map((t) => [t.id, t]));
+        setData((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => snapMap.get(t.id) ?? t),
+        }));
+        prevSnapshots.forEach((t) => syncUpsert('tasks', t));
+      });
+      pushToast(`${updatedTasks.length} tareas reprogramadas para ${dateStr}`, 'Deshacer', undoFn);
+    },
+    [pushToast, pushUndo, syncUpsert]
   );
 
   const addComment = useCallback(
@@ -701,9 +1487,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const templateSections: Record<ProjectTemplateKey, string[]> = {
         blank: [],
-        'project-tracking': ['Backlog', 'En progreso', 'Bloqueado', 'Listo'],
-        'weekly-planning': ['Lunes–Miércoles', 'Jueves–Viernes', 'Fin de semana'],
-        'product-launch': ['Investigación', 'Diseño y desarrollo', 'QA y lanzamiento'],
+        'project-tracking': ['Pendiente', 'En progreso', 'Bloqueado', 'Listo'],
+        'weekly-planning': ['Lunes a miércoles', 'Jueves a viernes', 'Fin de semana'],
+        'product-launch': ['Investigación', 'Diseño y desarrollo', 'Pruebas y lanzamiento'],
         eisenhower: ['Hacer ahora (P1)', 'Programar (P2)', 'Delegar (P3)', 'Eliminar (P4)'],
       };
 
@@ -733,6 +1519,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (projectId: string, patch: Partial<Project>) => {
       const existing = dataRef.current.projects.find((p) => p.id === projectId);
       if (!existing) return;
+      if (
+        patch.parentId !== undefined &&
+        wouldCreateProjectCycle(projectId, patch.parentId, dataRef.current.projects)
+      ) {
+        pushToast('No se puede mover un proyecto dentro de sí mismo o de un subproyecto.');
+        return;
+      }
       const updated = { ...existing, ...patch };
       setData((prev) => ({
         ...prev,
@@ -740,24 +1533,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       syncUpsert('projects', updated);
     },
-    [syncUpsert]
+    [pushToast, syncUpsert]
+  );
+
+  const archiveProject = useCallback(
+    (projectId: string) => {
+      const target = dataRef.current.projects.find((p) => p.id === projectId);
+      if (!target || target.isInbox) return;
+      const nextArchived = !target.archived;
+      const updated = { ...target, archived: nextArchived };
+      setData((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updated : p)),
+      }));
+      syncUpsert('projects', updated);
+      if (nextArchived && nav.kind === 'project' && nav.projectId === projectId) {
+        setNav({ kind: 'today' });
+      }
+      const undoFn = pushUndo(
+        `${nextArchived ? 'archivar' : 'restaurar'} "${target.name}"`,
+        () => {
+          const reverted = { ...updated, archived: !nextArchived };
+          setData((prev) => ({
+            ...prev,
+            projects: prev.projects.map((p) => (p.id === projectId ? reverted : p)),
+          }));
+          syncUpsert('projects', reverted);
+        }
+      );
+      pushToast(
+        nextArchived ? `Proyecto "${target.name}" archivado` : `Proyecto "${target.name}" restaurado`,
+        'Deshacer',
+        undoFn
+      );
+    },
+    [nav, pushToast, pushUndo, syncUpsert]
   );
 
   const deleteProject = useCallback(
     (projectId: string) => {
       const target = dataRef.current.projects.find((p) => p.id === projectId);
       if (!target || target.isInbox) return;
-      const delIds = new Set<string>([projectId]);
-      let changed = true;
-      while (changed) {
-        changed = false;
-        for (const p of dataRef.current.projects) {
-          if (p.parentId && delIds.has(p.parentId) && !delIds.has(p.id)) {
-            delIds.add(p.id);
-            changed = true;
-          }
-        }
-      }
+      const delIds = getDescendantProjectIds(projectId, dataRef.current.projects);
+      const delProjects = dataRef.current.projects.filter((p) => delIds.has(p.id));
       const delSections = dataRef.current.sections.filter((s) => delIds.has(s.projectId));
       const delTasks = dataRef.current.tasks.filter((t) => delIds.has(t.projectId));
 
@@ -770,10 +1588,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       delIds.forEach((id) => syncDelete('projects', id));
       delSections.forEach((s) => syncDelete('sections', s.id));
       delTasks.forEach((t) => syncDelete('tasks', t.id));
-      setNav({ kind: 'today' });
-      pushToast(`Proyecto "${target.name}" eliminado`);
+      if (nav.kind === 'project' && delIds.has(nav.projectId)) {
+        setNav({ kind: 'today' });
+      }
+
+      const undoFn = pushUndo(`eliminar "${target.name}"`, () => {
+        setData((prev) => ({
+          ...prev,
+          projects: [...prev.projects, ...delProjects],
+          sections: [...prev.sections, ...delSections],
+          tasks: [...prev.tasks, ...delTasks],
+        }));
+        delProjects.forEach((p) => syncUpsert('projects', p));
+        delSections.forEach((s) => syncUpsert('sections', s));
+        delTasks.forEach((t) => syncUpsert('tasks', t));
+      });
+      pushToast(`Proyecto "${target.name}" eliminado`, 'Deshacer', undoFn);
     },
-    [pushToast, syncDelete]
+    [nav, pushToast, pushUndo, syncDelete, syncUpsert]
   );
 
   const updateSection = useCallback(
@@ -794,17 +1626,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (sectionId: string) => {
       const existing = dataRef.current.sections.find((s) => s.id === sectionId);
       if (!existing) return;
+      const affected = dataRef.current.tasks
+        .filter((t) => t.sectionId === sectionId)
+        .map((t) => ({ ...t }));
+      const updatedAffected = affected.map((t) => ({ ...t, sectionId: null }));
+
       setData((prev) => ({
         ...prev,
         sections: prev.sections.filter((s) => s.id !== sectionId),
         tasks: prev.tasks.map((t) => (t.sectionId === sectionId ? { ...t, sectionId: null } : t)),
       }));
       syncDelete('sections', sectionId);
-      dataRef.current.tasks
-        .filter((t) => t.sectionId === sectionId)
-        .forEach((t) => syncUpsert('tasks', { ...t, sectionId: null }));
+      updatedAffected.forEach((t) => syncUpsert('tasks', t));
+
+      const undoFn = pushUndo(`eliminar sección "${existing.name}"`, () => {
+        const snapMap = new Map(affected.map((t) => [t.id, t]));
+        setData((prev) => ({
+          ...prev,
+          sections: [...prev.sections, existing],
+          tasks: prev.tasks.map((t) => snapMap.get(t.id) ?? t),
+        }));
+        syncUpsert('sections', existing);
+        affected.forEach((t) => syncUpsert('tasks', t));
+      });
+      pushToast(`Sección "${existing.name}" eliminada`, 'Deshacer', undoFn);
     },
-    [syncDelete, syncUpsert]
+    [pushToast, pushUndo, syncDelete, syncUpsert]
   );
 
   const updateLabel = useCallback(
@@ -823,6 +1670,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteLabel = useCallback(
     (labelId: string) => {
+      const target = dataRef.current.labels.find((l) => l.id === labelId);
+      if (!target) return;
+      const affected = dataRef.current.tasks
+        .filter((t) => t.labelIds.includes(labelId))
+        .map((t) => ({ ...t, labelIds: [...t.labelIds] }));
+      const updatedAffected = affected.map((t) => ({
+        ...t,
+        labelIds: t.labelIds.filter((id) => id !== labelId),
+      }));
+
       setData((prev) => ({
         ...prev,
         labels: prev.labels.filter((l) => l.id !== labelId),
@@ -833,8 +1690,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ),
       }));
       syncDelete('labels', labelId);
+      updatedAffected.forEach((t) => syncUpsert('tasks', t));
+      if (nav.kind === 'label' && nav.labelId === labelId) {
+        setNav({ kind: 'filters-hub' });
+      }
+
+      const undoFn = pushUndo(`eliminar etiqueta @${target.name}`, () => {
+        const snapMap = new Map(affected.map((t) => [t.id, t]));
+        setData((prev) => ({
+          ...prev,
+          labels: [...prev.labels, target],
+          tasks: prev.tasks.map((t) => snapMap.get(t.id) ?? t),
+        }));
+        syncUpsert('labels', target);
+        affected.forEach((t) => syncUpsert('tasks', t));
+      });
+      pushToast(`Etiqueta @${target.name} eliminada`, 'Deshacer', undoFn);
     },
-    [syncDelete]
+    [nav, pushToast, pushUndo, syncDelete, syncUpsert]
   );
 
   const addFilter = useCallback(
@@ -867,13 +1740,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteFilter = useCallback(
     (filterId: string) => {
+      const target = dataRef.current.filters.find((f) => f.id === filterId);
+      if (!target) return;
       setData((prev) => ({ ...prev, filters: prev.filters.filter((f) => f.id !== filterId) }));
       syncDelete('filters', filterId);
       if (nav.kind === 'filter' && nav.filterId === filterId) {
         setNav({ kind: 'filters-hub' });
       }
+      const undoFn = pushUndo(`eliminar filtro "${target.name}"`, () => {
+        setData((prev) => ({ ...prev, filters: [...prev.filters, target] }));
+        syncUpsert('filters', target);
+      });
+      pushToast(`Filtro "${target.name}" eliminado`, 'Deshacer', undoFn);
     },
-    [nav, syncDelete]
+    [nav, pushToast, pushUndo, syncDelete, syncUpsert]
   );
 
   const updateSettings = useCallback(
@@ -946,29 +1826,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setData(nextData);
       saveLocalWorkspace(nextData);
       if (syncCloud && userRef.current?.uid) {
-        await cloudUploadFullWorkspace(userRef.current.uid, nextData);
+        await cloudUploadFullWorkspace(userRef.current.uid, nextData, true);
       }
     },
     []
   );
 
   const resetDemoData = useCallback(() => {
-    const fresh = resetLocalWorkspace();
-    setData(fresh);
-    setSelectedTaskId(null);
-    setNav({ kind: 'today' });
-    pushToast('Datos de demostración restablecidos');
-  }, [pushToast]);
+    requestConfirm({
+      title: 'Restablecer datos de demostración',
+      message:
+        'Se reemplazarán tus tareas, proyectos y estadísticas actuales por los datos iniciales de ejemplo. Esta acción no se puede deshacer.',
+      confirmLabel: 'Restablecer datos',
+      danger: true,
+      onConfirm: () => {
+        const fresh = resetLocalWorkspace();
+        setData(fresh);
+        setSelectedTaskId(null);
+        setSelectedTaskIds(new Set());
+        setNav({ kind: 'today' });
+        if (userRef.current?.uid) {
+          void cloudUploadFullWorkspace(userRef.current.uid, fresh, true).catch((err: Error) => {
+            setCloudError(err.message);
+          });
+        }
+        pushToast('Datos de demostración restablecidos');
+      },
+    });
+  }, [pushToast, requestConfirm]);
 
   const migrateLocalToCloud = useCallback(async () => {
     const uid = userRef.current?.uid;
     if (!uid) return;
     setCloudSyncing(true);
     try {
-      await cloudUploadFullWorkspace(uid, dataRef.current);
-      pushToast('Datos locales sincronizados en Firebase correctamente');
+      await cloudUploadFullWorkspace(uid, dataRef.current, true);
+      pushToast('Datos locales sincronizados en la nube correctamente');
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Error al subir datos a Firebase.');
+      setCloudError(err instanceof Error ? err.message : 'Error al subir datos a la nube.');
     } finally {
       setCloudSyncing(false);
     }
@@ -977,6 +1872,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signOutCloud = useCallback(async () => {
     await logoutFirebase();
     setCloudUser(null);
+    setPendingCloudMerge(null);
     pushToast('Sesión cerrada. Trabajando en modo local.');
   }, [pushToast]);
 
@@ -987,6 +1883,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNav,
       selectedTaskId,
       setSelectedTaskId,
+      selectedTaskIds,
+      toggleSelectTask,
+      clearSelection,
+      batchUpdateTasks,
+      batchCompleteTasks,
+      batchDeleteTasks,
       quickAddOpen,
       quickAddDefaults,
       openQuickAdd,
@@ -997,16 +1899,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCloudModalOpen,
       settingsModalOpen,
       setSettingsModalOpen,
+      installModalOpen,
+      setInstallModalOpen,
+      confirmDialog,
+      requestConfirm,
+      closeConfirmDialog,
+      pushEscapeHandler,
+      handleTopEscape,
+      undoLastAction,
+      canUndo,
       firebaseConfigured,
       cloudUser,
       cloudSyncing,
       cloudError,
+      pendingCloudMerge,
+      resolveCloudMerge,
       migrateLocalToCloud,
       signOutCloud,
       driveToken,
       setDriveToken,
+      canInstallPwa: Boolean(installPromptEvent),
+      isInstalledPwa,
+      isIos,
+      isOffline,
+      pwaUpdateReady,
+      installPwa,
+      applyPwaUpdate,
       addTask,
       updateTask,
+      reorderTask,
       toggleCompleteTask,
       deleteTask,
       rescheduleOverdueTo,
@@ -1016,6 +1937,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       removeAttachment,
       addProject,
       updateProject,
+      archiveProject,
       deleteProject,
       addSection,
       updateSection,
@@ -1039,6 +1961,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       data,
       nav,
       selectedTaskId,
+      selectedTaskIds,
+      toggleSelectTask,
+      clearSelection,
+      batchUpdateTasks,
+      batchCompleteTasks,
+      batchDeleteTasks,
       quickAddOpen,
       quickAddDefaults,
       openQuickAdd,
@@ -1046,15 +1974,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       searchOpen,
       cloudModalOpen,
       settingsModalOpen,
+      installModalOpen,
+      confirmDialog,
+      requestConfirm,
+      closeConfirmDialog,
+      pushEscapeHandler,
+      handleTopEscape,
+      undoLastAction,
+      canUndo,
       firebaseConfigured,
       cloudUser,
       cloudSyncing,
       cloudError,
+      pendingCloudMerge,
+      resolveCloudMerge,
       migrateLocalToCloud,
       signOutCloud,
       driveToken,
+      installPromptEvent,
+      isInstalledPwa,
+      isIos,
+      isOffline,
+      pwaUpdateReady,
+      installPwa,
+      applyPwaUpdate,
       addTask,
       updateTask,
+      reorderTask,
       toggleCompleteTask,
       deleteTask,
       rescheduleOverdueTo,
@@ -1064,6 +2010,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       removeAttachment,
       addProject,
       updateProject,
+      archiveProject,
       deleteProject,
       addSection,
       updateSection,

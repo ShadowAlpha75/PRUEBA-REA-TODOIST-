@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
-  CheckCircle2,
+  ChevronDown,
   CloudUpload,
   Download,
   ExternalLink,
@@ -10,9 +10,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { getTodayStr } from '../lib/dateUtils';
+import { sanitizeWorkspaceImport } from '../services/dataRepository';
 import {
+  DRIVE_KIND_LABELS_ES,
   SHEET_EXPORT_FIELDS,
-  SheetExportField,
   buildGoogleSheetsCsv,
   downloadTextFile,
   exportToGoogleSheetsInDrive,
@@ -21,7 +23,7 @@ import {
   restoreBackupFromDrive,
   uploadBackupToDrive,
 } from '../services/googleDrive';
-import { WorkspaceData } from '../types/models';
+import type { SheetExportField } from '../services/googleDrive';
 
 export const DriveSyncView: React.FC = () => {
   const {
@@ -31,12 +33,11 @@ export const DriveSyncView: React.FC = () => {
     updateSettings,
     replaceWorkspaceData,
     setSelectedTaskId,
+    requestConfirm,
     pushToast,
   } = useApp();
 
-  const [clientIdInput, setClientIdInput] = useState(
-    data.settings.googleDrive.clientId ?? ''
-  );
+  const [clientIdInput, setClientIdInput] = useState(data.settings.googleDrive.clientId ?? '');
   const [busy, setBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [exportProjectId, setExportProjectId] = useState<string>('all');
@@ -54,6 +55,7 @@ export const DriveSyncView: React.FC = () => {
   const [lastSheetUrl, setLastSheetUrl] = useState<string | null>(null);
 
   const effectiveClientId = getEffectiveDriveClientId(clientIdInput);
+  const todayStr = getTodayStr();
 
   const tasksForExport = useMemo(() => {
     return data.tasks.filter((t) => {
@@ -68,7 +70,11 @@ export const DriveSyncView: React.FC = () => {
   }, [tasksForExport, data, selectedFields]);
 
   const allAttachments = useMemo(() => {
-    const out: Array<{ taskId: string; taskTitle: string; att: (typeof data.tasks)[number]['attachments'][number] }> = [];
+    const out: Array<{
+      taskId: string;
+      taskTitle: string;
+      att: (typeof data.tasks)[number]['attachments'][number];
+    }> = [];
     for (const t of data.tasks) {
       for (const att of t.attachments) {
         out.push({ taskId: t.id, taskTitle: t.title, att });
@@ -110,7 +116,7 @@ export const DriveSyncView: React.FC = () => {
           lastSyncAt: res.syncedAt,
         },
       });
-      pushToast('Respaldo sincronizado en carpeta "Tasks Done" de Google Drive');
+      pushToast('Respaldo guardado en la carpeta "Tasks Done" de Google Drive');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Error al subir respaldo a Drive.');
     } finally {
@@ -118,19 +124,31 @@ export const DriveSyncView: React.FC = () => {
     }
   };
 
-  const handleRestoreBackup = async () => {
+  const handleRestoreBackup = () => {
     if (!driveToken) return;
-    setBusy(true);
-    setStatusError(null);
-    try {
-      const restored = await restoreBackupFromDrive(driveToken);
-      await replaceWorkspaceData(restored, true);
-      pushToast('Espacio de trabajo restaurado desde Google Drive');
-    } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Error al restaurar desde Drive.');
-    } finally {
-      setBusy(false);
-    }
+    requestConfirm({
+      title: 'Restaurar desde Google Drive',
+      message:
+        'Se reemplazarán tus tareas y proyectos actuales por la copia guardada en Google Drive.',
+      confirmLabel: 'Restaurar copia',
+      danger: true,
+      onConfirm: () => {
+        void (async () => {
+          setBusy(true);
+          setStatusError(null);
+          try {
+            const raw = await restoreBackupFromDrive(driveToken);
+            const clean = sanitizeWorkspaceImport(raw);
+            await replaceWorkspaceData(clean, true);
+            pushToast('Espacio de trabajo restaurado desde Google Drive');
+          } catch (err) {
+            setStatusError(err instanceof Error ? err.message : 'Error al restaurar desde Drive.');
+          } finally {
+            setBusy(false);
+          }
+        })();
+      },
+    });
   };
 
   const handleExportSheets = async (toDrive: boolean) => {
@@ -139,11 +157,11 @@ export const DriveSyncView: React.FC = () => {
       exportProjectId === 'all'
         ? 'Todos los proyectos'
         : data.projects.find((p) => p.id === exportProjectId)?.name ?? 'Proyecto';
-    const fileTitle = `Tasks Done — ${projLabel} (${new Date().toISOString().slice(0, 10)})`;
+    const fileTitle = `Tasks Done: ${projLabel} (${todayStr})`;
 
     if (toDrive) {
       if (!driveToken) {
-        setStatusError('Conecta tu cuenta de Google Drive primero para crear la hoja directamente allí.');
+        setStatusError('Conecta tu cuenta de Google Drive primero para crear la hoja allí.');
         return;
       }
       setBusy(true);
@@ -151,7 +169,7 @@ export const DriveSyncView: React.FC = () => {
       try {
         const entry = await exportToGoogleSheetsInDrive(driveToken, fileTitle, csv);
         if (entry.webViewLink) setLastSheetUrl(entry.webViewLink);
-        pushToast(`Google Sheet "${entry.name}" creado en Drive`);
+        pushToast(`Hoja "${entry.name}" creada en Drive`);
       } catch (err) {
         setStatusError(err instanceof Error ? err.message : 'Error al exportar a Google Sheets.');
       } finally {
@@ -159,13 +177,13 @@ export const DriveSyncView: React.FC = () => {
       }
     } else {
       downloadTextFile(`${fileTitle}.csv`, csv, 'text/csv;charset=utf-8');
-      pushToast('Archivo CSV descargado (listo para abrir en Google Sheets)');
+      pushToast('Archivo CSV descargado');
     }
   };
 
   const handleDownloadJson = () => {
     downloadTextFile(
-      `tasks-done-respaldo-${new Date().toISOString().slice(0, 10)}.json`,
+      `tasks-done-respaldo-${todayStr}.json`,
       JSON.stringify(data, null, 2),
       'application/json'
     );
@@ -174,19 +192,26 @@ export const DriveSyncView: React.FC = () => {
 
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as WorkspaceData;
-      if (!Array.isArray(parsed.projects) || !Array.isArray(parsed.tasks)) {
-        throw new Error('El archivo JSON no tiene la estructura de Tasks Done.');
-      }
-      await replaceWorkspaceData(parsed, true);
-      pushToast('Respaldo JSON importado correctamente');
+      const raw = JSON.parse(text) as unknown;
+      const clean = sanitizeWorkspaceImport(raw);
+      requestConfirm({
+        title: 'Importar respaldo JSON',
+        message: `El archivo contiene ${clean.projects.length} proyectos y ${clean.tasks.length} tareas. Reemplazará tus datos actuales.`,
+        confirmLabel: 'Importar respaldo',
+        danger: true,
+        onConfirm: () => {
+          void replaceWorkspaceData(clean, true)
+            .then(() => pushToast('Respaldo JSON importado correctamente'))
+            .catch((err: Error) => setStatusError(err.message));
+        },
+      });
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'No se pudo leer el respaldo JSON.');
     }
-    e.target.value = '';
   };
 
   const toggleField = (key: SheetExportField['key']) => {
@@ -200,11 +225,11 @@ export const DriveSyncView: React.FC = () => {
       <div className="view-header">
         <div>
           <h1 className="view-title">
-            <HardDrive size={24} color="#299438" /> Integración con Google Drive
+            <HardDrive size={22} color="var(--success)" aria-hidden="true" /> Google Drive
           </h1>
           <p className="view-subtitle">
-            Respalda tus tareas en la carpeta <strong>"Tasks Done"</strong> de Drive, exporta proyectos a{' '}
-            <strong>Google Sheets</strong> y consulta tus archivos vinculados.
+            Guarda copias de seguridad en tu carpeta "Tasks Done", exporta a Google Sheets y accede a
+            los archivos vinculados en tus tareas.
           </p>
         </div>
       </div>
@@ -215,43 +240,44 @@ export const DriveSyncView: React.FC = () => {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
-        {/* Conexión OAuth 2.0 */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+          gap: 16,
+        }}
+      >
         <section className="panel-card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-            <h2 style={{ margin: 0, fontSize: 15 }}>Sincronización OAuth 2.0 (Drive API v3)</h2>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 10,
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: 'var(--text-heading)' }}>
+              Copia en la nube
+            </h2>
             <span className={`chip ${driveToken ? 'success' : 'warning'}`}>
               {driveToken ? 'Conectado' : 'Sin conectar'}
             </span>
           </div>
 
-          <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 0 }}>
-            Usa el permiso mínimo <code>drive.file</code> (solo accede a archivos creados por Tasks Done).
+          <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', marginTop: 0 }}>
+            Tasks Done solo accede a los archivos que crea dentro de tu propia carpeta.
             {data.settings.googleDrive.lastSyncAt && (
               <>
                 <br />
-                Última sincronización:{' '}
-                <strong>{new Date(data.settings.googleDrive.lastSyncAt).toLocaleString('es-ES')}</strong>
+                Última copia:{' '}
+                <strong>
+                  {new Date(data.settings.googleDrive.lastSyncAt).toLocaleString('es-ES')}
+                </strong>
               </>
             )}
           </p>
 
-          <div className="field">
-            <label htmlFor="drive-client-id">Google OAuth Client ID (opcional si usas .env)</label>
-            <input
-              id="drive-client-id"
-              className="input"
-              value={clientIdInput}
-              onChange={(e) => setClientIdInput(e.target.value)}
-              placeholder={
-                import.meta.env.VITE_GOOGLE_DRIVE_CLIENT_ID
-                  ? 'Cargado desde VITE_GOOGLE_DRIVE_CLIENT_ID'
-                  : '123456-abc.apps.googleusercontent.com'
-              }
-            />
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
             {!driveToken ? (
               <button
                 type="button"
@@ -260,7 +286,7 @@ export const DriveSyncView: React.FC = () => {
                 onClick={() => void handleConnect()}
                 disabled={busy}
               >
-                <HardDrive size={14} /> Conectar Google Drive
+                <HardDrive size={14} aria-hidden="true" /> Conectar Google Drive
               </button>
             ) : (
               <>
@@ -270,15 +296,15 @@ export const DriveSyncView: React.FC = () => {
                   onClick={() => void handleUploadBackup()}
                   disabled={busy}
                 >
-                  <CloudUpload size={14} /> Subir respaldo a Drive
+                  <CloudUpload size={14} aria-hidden="true" /> Guardar copia
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => void handleRestoreBackup()}
+                  onClick={handleRestoreBackup}
                   disabled={busy}
                 >
-                  <RefreshCw size={14} /> Restaurar desde Drive
+                  <RefreshCw size={14} aria-hidden="true" /> Restaurar
                 </button>
                 <button
                   type="button"
@@ -292,28 +318,61 @@ export const DriveSyncView: React.FC = () => {
           </div>
 
           <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>
-              Respaldo manual (disponible sin OAuth)
+            <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600, marginBottom: 8 }}>
+              Copia local en archivo
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleDownloadJson}>
-                <Download size={14} /> Exportar JSON
+                <Download size={14} aria-hidden="true" /> Descargar respaldo
               </button>
               <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
-                <Upload size={14} /> Importar JSON
-                <input type="file" accept=".json,application/json" hidden onChange={(e) => void handleImportJson(e)} />
+                <Upload size={14} aria-hidden="true" /> Importar respaldo
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                  onChange={(e) => void handleImportJson(e)}
+                />
               </label>
             </div>
           </div>
+
+          <details className="advanced-details">
+            <summary>
+              <ChevronDown size={14} aria-hidden="true" /> Configuración avanzada
+            </summary>
+            <div className="field" style={{ marginTop: 10, marginBottom: 0 }}>
+              <label htmlFor="drive-client-id">Clave de acceso de Google (OAuth Client ID)</label>
+              <input
+                id="drive-client-id"
+                className="input mono-input"
+                value={clientIdInput}
+                onChange={(e) => setClientIdInput(e.target.value)}
+                placeholder={
+                  import.meta.env.VITE_GOOGLE_DRIVE_CLIENT_ID
+                    ? 'Configurada automáticamente'
+                    : '123456-abc.apps.googleusercontent.com'
+                }
+              />
+            </div>
+          </details>
         </section>
 
-        {/* Exportador a Google Sheets */}
         <section className="panel-card">
-          <h2 style={{ margin: '0 0 10px', fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
-            <FileSpreadsheet size={16} color="#299438" /> Exportar a Google Sheets / CSV
+          <h2
+            style={{
+              margin: '0 0 12px',
+              fontSize: 'var(--text-heading)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+            }}
+          >
+            <FileSpreadsheet size={16} color="var(--success)" aria-hidden="true" /> Exportar a hojas
+            de cálculo
           </h2>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10, alignItems: 'end', marginBottom: 12 }}>
+          <div className="form-grid-2" style={{ alignItems: 'end', marginBottom: 12 }}>
             <div className="field" style={{ marginBottom: 0 }}>
               <label htmlFor="export-proj-select">Origen de datos</label>
               <select
@@ -322,7 +381,7 @@ export const DriveSyncView: React.FC = () => {
                 value={exportProjectId}
                 onChange={(e) => setExportProjectId(e.target.value)}
               >
-                <option value="all">Todos los proyectos ({data.tasks.length} tareas)</option>
+                <option value="all">Todos los proyectos ({data.tasks.length})</option>
                 {data.projects
                   .filter((p) => !p.archived)
                   .map((p) => (
@@ -332,7 +391,16 @@ export const DriveSyncView: React.FC = () => {
                   ))}
               </select>
             </div>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, paddingBottom: 8, cursor: 'pointer' }}>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 7,
+                fontSize: 'var(--text-sm)',
+                paddingBottom: 9,
+                cursor: 'pointer',
+              }}
+            >
               <input
                 type="checkbox"
                 checked={includeCompleted}
@@ -343,39 +411,54 @@ export const DriveSyncView: React.FC = () => {
           </div>
 
           <div className="field">
-            <label>Columnas a incluir ({selectedFields.length})</label>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <label>Columnas ({selectedFields.length})</label>
+            <div className="form-grid-2" style={{ gap: '6px 12px' }}>
               {SHEET_EXPORT_FIELDS.map((f) => {
                 const active = selectedFields.includes(f.key);
                 return (
-                  <button
+                  <label
                     key={f.key}
-                    type="button"
-                    className={`chip ${active ? 'success' : ''}`}
-                    style={{ cursor: 'pointer', padding: '4px 9px' }}
-                    onClick={() => toggleField(f.key)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 400,
+                      color: 'var(--text-primary)',
+                      cursor: 'pointer',
+                    }}
                   >
-                    {active && <CheckCircle2 size={11} />}
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={() => toggleField(f.key)}
+                    />
                     {f.label}
-                  </button>
+                  </label>
                 );
               })}
             </div>
           </div>
 
-          <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginBottom: 6 }}>
-            Vista previa ({tasksForExport.length} filas totales):
+          <div
+            style={{
+              fontSize: 'var(--text-sm)',
+              color: 'var(--text-secondary)',
+              marginBottom: 6,
+            }}
+          >
+            Vista previa ({tasksForExport.length} filas):
           </div>
           <pre
+            className="mono-input"
             style={{
               margin: '0 0 12px',
               padding: 10,
-              borderRadius: 6,
+              borderRadius: 7,
               background: 'var(--bg-surface-muted)',
               border: '1px solid var(--border-subtle)',
-              fontSize: 11,
               overflowX: 'auto',
-              maxHeight: 130,
+              maxHeight: 132,
               whiteSpace: 'pre',
             }}
           >
@@ -390,7 +473,7 @@ export const DriveSyncView: React.FC = () => {
               disabled={selectedFields.length === 0}
               onClick={() => void handleExportSheets(false)}
             >
-              <Download size={14} /> Descargar CSV para Sheets
+              <Download size={14} aria-hidden="true" /> Descargar CSV
             </button>
             <button
               type="button"
@@ -398,55 +481,61 @@ export const DriveSyncView: React.FC = () => {
               disabled={selectedFields.length === 0 || busy}
               onClick={() => void handleExportSheets(true)}
             >
-              <FileSpreadsheet size={14} /> Crear Google Sheet en Drive
+              <FileSpreadsheet size={14} aria-hidden="true" /> Crear en Drive
             </button>
           </div>
 
           {lastSheetUrl && (
             <div className="alert-banner success" style={{ marginTop: 10 }}>
-              <a href={lastSheetUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-                <ExternalLink size={13} /> Abrir hoja recién creada en Google Drive
+              <a
+                href={lastSheetUrl}
+                target="_blank"
+                rel="noreferrer"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}
+              >
+                <ExternalLink size={14} aria-hidden="true" /> Abrir hoja en Google Drive
               </a>
             </div>
           )}
         </section>
       </div>
 
-      {/* Archivos vinculados en tareas */}
-      <section className="panel-card" style={{ marginTop: 16 }}>
-        <h2 style={{ margin: '0 0 10px', fontSize: 15 }}>
-          Archivos de Google Drive vinculados en tareas ({allAttachments.length})
+      <section style={{ marginTop: 24 }}>
+        <h2
+          style={{
+            margin: '0 0 8px',
+            fontSize: 'var(--text-heading)',
+            paddingBottom: 8,
+            borderBottom: '1px solid var(--border-subtle)',
+          }}
+        >
+          Archivos vinculados en tareas ({allAttachments.length})
         </h2>
         {allAttachments.length === 0 ? (
-          <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0 }}>
-            Aún no hay archivos vinculados. Abre cualquier tarea para pegar un enlace de Google Docs, Sheets, Slides o Drive.
+          <p style={{ fontSize: 'var(--text-body)', color: 'var(--text-secondary)' }}>
+            Aún no hay archivos vinculados. Abre una tarea para añadir un enlace de Docs, Sheets,
+            Slides o Drive.
           </p>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div>
             {allAttachments.map(({ taskId, taskTitle, att }) => (
-              <div
-                key={att.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-surface-muted)',
-                }}
-              >
+              <div key={att.id} className="flat-row">
                 <div style={{ minWidth: 0 }}>
                   <a
                     href={att.url}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ fontWeight: 600, fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 'var(--text-body)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
                   >
-                    <ExternalLink size={13} /> {att.name}
+                    <ExternalLink size={14} aria-hidden="true" /> {att.name}
                   </a>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
                     Tarea:{' '}
                     <button
                       type="button"
@@ -457,7 +546,9 @@ export const DriveSyncView: React.FC = () => {
                     </button>
                   </div>
                 </div>
-                <span className="chip">{att.kind.toUpperCase()}</span>
+                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                  {DRIVE_KIND_LABELS_ES[att.kind]}
+                </span>
               </div>
             ))}
           </div>
