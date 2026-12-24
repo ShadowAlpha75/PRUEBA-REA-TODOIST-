@@ -487,6 +487,7 @@ export const ListView: React.FC<ListViewProps> = ({
               <input
                 autoFocus
                 className="input"
+                maxLength={120}
                 value={sectionName}
                 onChange={(e) => setSectionName(e.target.value)}
                 onKeyDown={(e) => {

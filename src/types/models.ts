@@ -13,6 +13,8 @@ export interface RecurrenceRule {
   interval: number;
   /** 0=domingo, 1=lunes, ..., 6=sábado (solo para weekly con día específico) */
   weekday?: number;
+  /** 1..31 para evitar deriva en recurrencias mensuales (ej. 31 ene -> 28 feb -> 31 mar) */
+  dayOfMonth?: number;
   label: string;
 }
 
@@ -189,6 +191,8 @@ export interface UserSettings {
   /** 0=domingo, 6=sábado */
   daysOff: number[];
   vacationMode: boolean;
+  /** YYYY-MM-DD local date when vacation mode was enabled */
+  vacationStartedAt?: string;
   celebrationsEnabled: boolean;
   soundEnabled: boolean;
   hapticsEnabled: boolean;

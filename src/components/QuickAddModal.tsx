@@ -393,6 +393,7 @@ export const QuickAddModal: React.FC = () => {
                   id="quick-add-title-input"
                   data-autofocus
                   className="quick-add-title-input"
+                  maxLength={500}
                   value={input}
                   onChange={(e) => {
                     setInput(e.target.value);
@@ -439,6 +440,7 @@ export const QuickAddModal: React.FC = () => {
 
               <textarea
                 className="quick-add-desc-input"
+                maxLength={5000}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Descripción o notas adicionales..."

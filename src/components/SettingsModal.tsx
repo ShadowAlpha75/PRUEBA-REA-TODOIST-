@@ -1,8 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Download, Keyboard, RotateCcw, Settings, X } from 'lucide-react';
+import { Download, Keyboard, RotateCcw, Settings, Trash2, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { clampGoal } from '../lib/karmaEngine';
 import { SPRING_UI } from '../lib/physics';
 import type { ThemeMode } from '../types/models';
 
@@ -16,18 +17,79 @@ export const SettingsModal: React.FC = () => {
     setSettingsModalOpen,
     updateSettings,
     resetDemoData,
+    cloudUser,
+    requestConfirm,
+    deleteCloudAccountAndData,
     isInstalledPwa,
     setInstallModalOpen,
     pushEscapeHandler,
   } = useApp();
   const cardRef = useRef<HTMLDivElement>(null);
+  const [displayNameDraft, setDisplayNameDraft] = useState(data.settings.displayName);
+  const nameDebounceRef = useRef<number | null>(null);
 
   useFocusTrap(cardRef, settingsModalOpen);
 
   useEffect(() => {
+    setDisplayNameDraft(data.settings.displayName);
+  }, [data.settings.displayName, settingsModalOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (nameDebounceRef.current !== null) {
+        window.clearTimeout(nameDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const flushDisplayName = (value?: string) => {
+    if (nameDebounceRef.current !== null) {
+      window.clearTimeout(nameDebounceRef.current);
+      nameDebounceRef.current = null;
+    }
+    const clean = (value ?? displayNameDraft).slice(0, 120);
+    if (clean !== data.settings.displayName) {
+      updateSettings({ displayName: clean });
+    }
+  };
+  const flushDisplayNameRef = useRef(flushDisplayName);
+  flushDisplayNameRef.current = flushDisplayName;
+
+  useEffect(() => {
     if (!settingsModalOpen) return undefined;
-    return pushEscapeHandler(() => setSettingsModalOpen(false));
+    return pushEscapeHandler(() => {
+      flushDisplayNameRef.current();
+      setSettingsModalOpen(false);
+    });
   }, [settingsModalOpen, setSettingsModalOpen, pushEscapeHandler]);
+
+  const handleClose = () => {
+    flushDisplayName();
+    setSettingsModalOpen(false);
+  };
+
+  const handleDeleteAccount = () => {
+    requestConfirm({
+      title: 'Eliminar mi cuenta y datos',
+      message:
+        'Se borrarán permanentemente tus datos guardados en la nube y en este dispositivo. Esta acción no se puede deshacer.',
+      confirmLabel: 'Continuar',
+      danger: true,
+      onConfirm: () => {
+        requestConfirm({
+          title: 'Confirmación definitiva',
+          message:
+            '¿Seguro que deseas eliminar tu cuenta de Google asociada y todas tus tareas sincronizadas de forma irreversible?',
+          confirmLabel: 'Eliminar definitivamente',
+          danger: true,
+          onConfirm: () => {
+            setSettingsModalOpen(false);
+            void deleteCloudAccountAndData();
+          },
+        });
+      },
+    });
+  };
 
   const modKey = isMac ? '⌘' : 'Ctrl';
 
@@ -40,7 +102,7 @@ export const SettingsModal: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          onClick={() => setSettingsModalOpen(false)}
+          onClick={handleClose}
         >
           <motion.div
             ref={cardRef}
@@ -65,7 +127,7 @@ export const SettingsModal: React.FC = () => {
                 type="button"
                 className="icon-btn sm"
                 aria-label="Cerrar ajustes"
-                onClick={() => setSettingsModalOpen(false)}
+                onClick={handleClose}
               >
                 <X size={16} />
               </button>
@@ -78,8 +140,20 @@ export const SettingsModal: React.FC = () => {
                   id="settings-display-name"
                   data-autofocus
                   className="input"
-                  value={data.settings.displayName}
-                  onChange={(e) => updateSettings({ displayName: e.target.value })}
+                  maxLength={120}
+                  value={displayNameDraft}
+                  onChange={(e) => {
+                    const next = e.target.value.slice(0, 120);
+                    setDisplayNameDraft(next);
+                    if (nameDebounceRef.current !== null) {
+                      window.clearTimeout(nameDebounceRef.current);
+                    }
+                    nameDebounceRef.current = window.setTimeout(() => {
+                      nameDebounceRef.current = null;
+                      updateSettings({ displayName: next });
+                    }, 400);
+                  }}
+                  onBlur={() => flushDisplayName()}
                 />
               </div>
 
@@ -108,7 +182,7 @@ export const SettingsModal: React.FC = () => {
                     className="input"
                     value={data.settings.dailyGoal}
                     onChange={(e) =>
-                      updateSettings({ dailyGoal: Math.max(0, Number(e.target.value)) })
+                      updateSettings({ dailyGoal: clampGoal(e.target.value, 50) })
                     }
                   />
                 </div>
@@ -122,7 +196,7 @@ export const SettingsModal: React.FC = () => {
                     className="input"
                     value={data.settings.weeklyGoal}
                     onChange={(e) =>
-                      updateSettings({ weeklyGoal: Math.max(0, Number(e.target.value)) })
+                      updateSettings({ weeklyGoal: clampGoal(e.target.value, 250) })
                     }
                   />
                 </div>
@@ -278,6 +352,32 @@ export const SettingsModal: React.FC = () => {
                   <RotateCcw size={14} aria-hidden="true" /> Restablecer demo
                 </button>
               </div>
+
+              {cloudUser && (
+                <div
+                  style={{
+                    borderTop: '1px solid var(--border-subtle)',
+                    paddingTop: 14,
+                    marginTop: 14,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                    Borrar tu cuenta y todos tus datos en la nube
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={handleDeleteAccount}
+                  >
+                    <Trash2 size={14} aria-hidden="true" /> Eliminar cuenta y datos
+                  </button>
+                </div>
+              )}
             </div>
           </motion.div>
         </motion.div>

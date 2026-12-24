@@ -185,14 +185,120 @@ function parseAST(segment: string): FilterAST {
   return ast;
 }
 
-function wildcardToRegex(pattern: string): RegExp {
-  const escaped = norm(pattern).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`);
+/**
+ * Comparador glob iterativo con dos punteros (O(n*m) peor caso, sin regex ni ReDoS).
+ */
+export function matchGlob(rawPattern: string, rawText: string): boolean {
+  const pat = norm(rawPattern).replace(/\*+/g, '*');
+  const text = norm(rawText);
+  let p = 0;
+  let t = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (t < text.length) {
+    if (p < pat.length && pat[p] === text[t]) {
+      p++;
+      t++;
+    } else if (p < pat.length && pat[p] === '*') {
+      starIdx = p;
+      matchIdx = t;
+      p++;
+    } else if (starIdx !== -1) {
+      p = starIdx + 1;
+      matchIdx++;
+      t = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.length && pat[p] === '*') {
+    p++;
+  }
+  return p === pat.length;
 }
 
-function matchTerm(rawTerm: string, task: Task, data: WorkspaceData, now: Date): boolean {
+interface FilterEvalContext {
+  data: WorkspaceData;
+  now: Date;
+  today: string;
+  projectsById: Map<string, WorkspaceData['projects'][number]>;
+  sectionsById: Map<string, WorkspaceData['sections'][number]>;
+  labelsById: Map<string, WorkspaceData['labels'][number]>;
+  deepProjectCache: Map<string, Set<string>>;
+  exactProjectCache: Map<string, Set<string>>;
+  sectionCache: Map<string, Set<string>>;
+  labelCache: Map<string, Set<string>>;
+}
+
+function createFilterEvalContext(data: WorkspaceData, now: Date): FilterEvalContext {
+  return {
+    data,
+    now,
+    today: getTodayStr(now),
+    projectsById: new Map(data.projects.map((p) => [p.id, p])),
+    sectionsById: new Map(data.sections.map((s) => [s.id, s])),
+    labelsById: new Map(data.labels.map((l) => [l.id, l])),
+    deepProjectCache: new Map(),
+    exactProjectCache: new Map(),
+    sectionCache: new Map(),
+    labelCache: new Map(),
+  };
+}
+
+function getDeepProjectIds(pattern: string, ctx: FilterEvalContext): Set<string> {
+  const key = norm(pattern);
+  const cached = ctx.deepProjectCache.get(key);
+  if (cached) return cached;
+  const out = new Set<string>();
+  for (const root of ctx.data.projects) {
+    if (matchGlob(pattern, root.name)) {
+      getDescendantProjectIds(root.id, ctx.data.projects).forEach((id) => out.add(id));
+    }
+  }
+  ctx.deepProjectCache.set(key, out);
+  return out;
+}
+
+function getExactProjectIds(pattern: string, ctx: FilterEvalContext): Set<string> {
+  const key = norm(pattern);
+  const cached = ctx.exactProjectCache.get(key);
+  if (cached) return cached;
+  const out = new Set<string>();
+  for (const p of ctx.data.projects) {
+    if (matchGlob(pattern, p.name)) out.add(p.id);
+  }
+  ctx.exactProjectCache.set(key, out);
+  return out;
+}
+
+function getMatchingSectionIds(pattern: string, ctx: FilterEvalContext): Set<string> {
+  const key = norm(pattern);
+  const cached = ctx.sectionCache.get(key);
+  if (cached) return cached;
+  const out = new Set<string>();
+  for (const s of ctx.data.sections) {
+    if (matchGlob(pattern, s.name)) out.add(s.id);
+  }
+  ctx.sectionCache.set(key, out);
+  return out;
+}
+
+function getMatchingLabelIds(pattern: string, ctx: FilterEvalContext): Set<string> {
+  const key = norm(pattern);
+  const cached = ctx.labelCache.get(key);
+  if (cached) return cached;
+  const out = new Set<string>();
+  for (const l of ctx.data.labels) {
+    if (matchGlob(pattern, l.name)) out.add(l.id);
+  }
+  ctx.labelCache.set(key, out);
+  return out;
+}
+
+function matchTerm(rawTerm: string, task: Task, ctx: FilterEvalContext): boolean {
   const t = norm(rawTerm);
-  const today = getTodayStr(now);
+  const { today, now } = ctx;
 
   if (t === 'ver todo' || t === 'todas' || t === 'all' || t === 'view all') return true;
   if (t === 'subtarea' || t === 'subtask') return task.parentId !== null;
@@ -237,35 +343,24 @@ function matchTerm(rawTerm: string, task: Task, data: WorkspaceData, now: Date):
 
   if (rawTerm.startsWith('##')) {
     const pattern = rawTerm.slice(2).trim();
-    const rx = wildcardToRegex(pattern);
-    const matchingRoots = data.projects.filter((p) => rx.test(norm(p.name)));
-    for (const root of matchingRoots) {
-      if (getDescendantProjectIds(root.id, data.projects).has(task.projectId)) return true;
-    }
-    return false;
+    return getDeepProjectIds(pattern, ctx).has(task.projectId);
   }
   if (rawTerm.startsWith('#')) {
     const pattern = rawTerm.slice(1).trim();
-    const rx = wildcardToRegex(pattern);
-    const proj = data.projects.find((p) => p.id === task.projectId);
-    return proj ? rx.test(norm(proj.name)) : false;
+    return getExactProjectIds(pattern, ctx).has(task.projectId);
   }
 
   if (rawTerm.startsWith('/')) {
     const pattern = rawTerm.slice(1).trim();
     if (pattern === '*') return task.sectionId !== null;
-    const sec = data.sections.find((s) => s.id === task.sectionId);
-    if (!sec) return false;
-    return wildcardToRegex(pattern).test(norm(sec.name));
+    if (!task.sectionId) return false;
+    return getMatchingSectionIds(pattern, ctx).has(task.sectionId);
   }
 
   if (rawTerm.startsWith('@')) {
     const pattern = rawTerm.slice(1).trim();
-    const rx = wildcardToRegex(pattern);
-    return task.labelIds.some((id) => {
-      const lbl = data.labels.find((l) => l.id === id);
-      return lbl ? rx.test(norm(lbl.name)) : false;
-    });
+    const matchedLabelIds = getMatchingLabelIds(pattern, ctx);
+    return task.labelIds.some((id) => matchedLabelIds.has(id));
   }
 
   const dateOpMatch = t.match(
@@ -300,16 +395,16 @@ function matchTerm(rawTerm: string, task: Task, data: WorkspaceData, now: Date):
   return norm(task.title).includes(t) || norm(task.description).includes(t);
 }
 
-function evalAST(ast: FilterAST, task: Task, data: WorkspaceData, now: Date): boolean {
+function evalAST(ast: FilterAST, task: Task, ctx: FilterEvalContext): boolean {
   switch (ast.type) {
     case 'and':
-      return evalAST(ast.left, task, data, now) && evalAST(ast.right, task, data, now);
+      return evalAST(ast.left, task, ctx) && evalAST(ast.right, task, ctx);
     case 'or':
-      return evalAST(ast.left, task, data, now) || evalAST(ast.right, task, data, now);
+      return evalAST(ast.left, task, ctx) || evalAST(ast.right, task, ctx);
     case 'not':
-      return !evalAST(ast.expr, task, data, now);
+      return !evalAST(ast.expr, task, ctx);
     case 'term':
-      return matchTerm(ast.value, task, data, now);
+      return matchTerm(ast.value, task, ctx);
   }
 }
 
@@ -346,8 +441,8 @@ export function formatSegmentTitle(seg: string): string {
 }
 
 /**
- * Evalúa una consulta de filtro, evitando duplicar subtareas cuando su tarea padre
- * ya está incluida en el mismo segmento.
+ * Evalúa una consulta de filtro en una sola pasada de parseo AST,
+ * evitando duplicar subtareas cuando su tarea padre ya está incluida en el mismo segmento.
  */
 export function evaluateFilterQuery(
   query: string,
@@ -355,14 +450,25 @@ export function evaluateFilterQuery(
   now: Date = new Date(),
   includeCompleted = false
 ): FilterSegmentResult[] {
-  const validation = validateFilterQuery(query);
-  if (!validation.valid) return [];
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const rawSegments = splitTopLevelCommas(trimmed);
+  if (rawSegments.length === 0) return [];
 
+  const parsedSegments: Array<{ seg: string; ast: FilterAST }> = [];
+  try {
+    for (const seg of rawSegments) {
+      parsedSegments.push({ seg, ast: parseAST(seg) });
+    }
+  } catch {
+    return [];
+  }
+
+  const ctx = createFilterEvalContext(data, now);
   const candidateTasks = data.tasks.filter((task) => includeCompleted || !task.completed);
 
-  return validation.segments.map((seg) => {
-    const ast = parseAST(seg);
-    const matched = candidateTasks.filter((task) => evalAST(ast, task, data, now));
+  return parsedSegments.map(({ seg, ast }) => {
+    const matched = candidateTasks.filter((task) => evalAST(ast, task, ctx));
     const matchedIds = new Set(matched.map((t) => t.id));
     const deduped = matched.filter((t) => !t.parentId || !matchedIds.has(t.parentId));
     return {

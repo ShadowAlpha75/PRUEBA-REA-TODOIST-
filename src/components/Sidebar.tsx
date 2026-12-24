@@ -62,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSettingsModalOpen,
     setInstallModalOpen,
     cloudUser,
+    cloudError,
     updateSettings,
     updateProject,
     archiveProject,
@@ -383,13 +384,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <span className="profile-sync">
               <span
-                className={`sync-dot ${isOffline ? 'offline' : cloudUser ? 'cloud' : 'local'}`}
+                className={`sync-dot ${isOffline || cloudError ? 'offline' : cloudUser ? 'cloud' : 'local'}`}
               />
               {isOffline
                 ? 'Sin conexión (local)'
-                : cloudUser
-                  ? 'Sincronizado'
-                  : 'Iniciar sesión con Google'}
+                : cloudError
+                  ? 'Error al sincronizar'
+                  : cloudUser
+                    ? 'Sincronizado'
+                    : 'Iniciar sesión con Google'}
             </span>
           </span>
         </button>

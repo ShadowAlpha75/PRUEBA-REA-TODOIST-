@@ -173,6 +173,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                   id="filter-name-input"
                   data-autofocus
                   className="input"
+                  maxLength={120}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Ej. Críticas de hoy"
@@ -185,6 +186,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                 <input
                   id="filter-query-input"
                   className="input mono-input"
+                  maxLength={500}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="(hoy | vencidas) & (p1 | p2)"
@@ -219,6 +221,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                 <textarea
                   id="filter-desc-input"
                   className="textarea"
+                  maxLength={500}
                   style={{ minHeight: 54 }}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}

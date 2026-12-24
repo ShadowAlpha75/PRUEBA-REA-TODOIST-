@@ -50,6 +50,8 @@ const WorkspaceShell: React.FC = () => {
     openQuickAdd,
     setSearchOpen,
     cloudUser,
+    cloudError,
+    clearCloudError,
     setCloudModalOpen,
     getViewPref,
     updateViewPref,
@@ -555,6 +557,38 @@ const WorkspaceShell: React.FC = () => {
 
       <main className="main-area">
         <PwaStatusBanners />
+        {cloudError && (
+          <div
+            role="alert"
+            className="alert-banner danger"
+            style={{
+              margin: '8px 16px 0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>{cloudError}</span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setCloudModalOpen(true)}
+              >
+                Ver detalles
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={clearCloudError}
+              >
+                Descartar
+              </button>
+            </div>
+          </div>
+        )}
 
         <header className={`topbar ${isScrolled ? 'scrolled' : ''}`}>
           <div className="topbar-left">

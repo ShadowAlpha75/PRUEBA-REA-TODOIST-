@@ -36,6 +36,7 @@ import {
   applyDailyOverduePenaltyIfNeeded,
   applyKarmaDelta,
   applyKarmaForEvent,
+  clampGoal,
   computeCompletionKarmaDelta,
 } from '../lib/karmaEngine';
 import { getDescendantProjectIds, wouldCreateProjectCycle } from '../lib/projectUtils';
@@ -51,6 +52,7 @@ import type { BeforeInstallPromptEvent } from '../lib/pwa';
 import { createSeedData } from '../data/seedData';
 import {
   clearFirestoreLocalCache,
+  deleteCurrentFirebaseUser,
   isFirebaseConfigured,
   logoutFirebase,
   subscribeToAuth,
@@ -62,6 +64,7 @@ import {
   cloudSaveSettings,
   cloudUploadFullWorkspace,
   cloudUpsertItem,
+  deleteAllCloudUserData,
   fetchCloudSnapshot,
   getLastCloudUid,
   hasLocalWorkspaceModifications,
@@ -74,6 +77,10 @@ import {
   setLastCloudUid,
   subscribeToCloudWorkspace,
 } from '../services/dataRepository';
+import {
+  revokeDriveAccessToken,
+  setDriveUnauthorizedHandler,
+} from '../services/googleDrive';
 import type { CollectionKey } from '../services/dataRepository';
 
 export interface ToastItem {
@@ -173,14 +180,18 @@ export interface AppContextValue {
   cloudUser: User | null;
   cloudSyncing: boolean;
   cloudError: string | null;
+  clearCloudError: () => void;
   pendingCloudMerge: PendingCloudMerge | null;
   resolveCloudMerge: (choice: 'merge' | 'cloud' | 'local') => Promise<void>;
   migrateLocalToCloud: () => Promise<void>;
   signOutCloud: () => Promise<void>;
+  deleteCloudAccountAndData: () => Promise<void>;
 
   // Google Drive token en memoria (OAuth sesión)
   driveToken: string | null;
+  driveTokenExpiresAt: number | null;
   setDriveToken: (token: string | null) => void;
+  setDriveSession: (token: string | null, expiresAt: number | null) => void;
 
   // PWA
   canInstallPwa: boolean;
@@ -272,7 +283,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [pendingCloudMerge, setPendingCloudMerge] = useState<PendingCloudMerge | null>(null);
-  const [driveToken, setDriveToken] = useState<string | null>(null);
+  const [driveToken, setDriveTokenState] = useState<string | null>(null);
+  const [driveTokenExpiresAt, setDriveTokenExpiresAt] = useState<number | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Estado PWA
@@ -467,6 +479,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeConfirmDialog = useCallback(() => {
     setConfirmDialog(null);
   }, []);
+
+  const clearCloudError = useCallback(() => {
+    setCloudError(null);
+  }, []);
+
+  const setDriveSession = useCallback((token: string | null, expiresAt: number | null) => {
+    setDriveTokenState(token);
+    setDriveTokenExpiresAt(token ? expiresAt : null);
+  }, []);
+
+  const setDriveToken = useCallback((token: string | null) => {
+    setDriveTokenState(token);
+    setDriveTokenExpiresAt(token ? Date.now() + 3600 * 1000 : null);
+  }, []);
+
+  useEffect(() => {
+    setDriveUnauthorizedHandler(() => {
+      setDriveTokenState(null);
+      setDriveTokenExpiresAt(null);
+      pushToast('Tu sesión de Google Drive ha caducado. Vuelve a conectar.');
+    });
+    return () => setDriveUnauthorizedHandler(null);
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (!driveToken || !driveTokenExpiresAt) return undefined;
+    const remaining = driveTokenExpiresAt - Date.now();
+    if (remaining <= 0) {
+      setDriveTokenState(null);
+      setDriveTokenExpiresAt(null);
+      pushToast('Tu sesión de Google Drive ha caducado. Vuelve a conectar.');
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDriveTokenState(null);
+      setDriveTokenExpiresAt(null);
+      pushToast('Tu sesión de Google Drive ha caducado. Vuelve a conectar.');
+    }, remaining);
+    return () => window.clearTimeout(timer);
+  }, [driveToken, driveTokenExpiresAt, pushToast]);
 
   const syncUpsert = useCallback(
     <T extends { id: string }>(col: CollectionKey, item: T, markDirty = true) => {
@@ -696,10 +748,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: generateId('act'),
         type,
         taskId: task.id,
-        taskTitle: task.title,
+        taskTitle: task.title.slice(0, 500),
         projectId: task.projectId,
-        projectName: proj?.name ?? 'Buzón',
-        details,
+        projectName: (proj?.name ?? 'Buzón').slice(0, 120),
+        details: details !== undefined ? details.slice(0, 1000) : undefined,
         timestamp: new Date().toISOString(),
       };
       const nextSettings = applyKarmaForEvent(
@@ -808,7 +860,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addLabel = useCallback(
     (name: string, color: string, isFavorite = false): Label => {
-      const clean = name.trim().replace(/^@/, '');
+      const clean = name.trim().replace(/^@/, '').slice(0, 80);
       const label: Label = {
         id: generateId('lbl'),
         name: clean,
@@ -858,8 +910,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const maxOrder = dataRef.current.tasks.reduce((acc, t) => Math.max(acc, t.order), -1);
       const task: Task = {
         id: generateId('task'),
-        title: payload.title.trim(),
-        description: (payload.description ?? '').trim(),
+        title: payload.title.trim().slice(0, 500),
+        description: (payload.description ?? '').trim().slice(0, 5000),
         projectId,
         sectionId: payload.sectionId ?? null,
         parentId: payload.parentId ?? null,
@@ -869,9 +921,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         durationMinutes: payload.durationMinutes ?? null,
         recurrence: payload.recurrence ?? null,
         deadline: payload.deadline ?? null,
-        labelIds: Array.from(new Set([...(payload.labelIds ?? []), ...extraLabelIds])),
-        reminders: payload.reminders ?? [],
-        attachments: payload.attachments ?? [],
+        labelIds: Array.from(new Set([...(payload.labelIds ?? []), ...extraLabelIds])).slice(0, 50),
+        reminders: (payload.reminders ?? []).slice(0, 25),
+        attachments: (payload.attachments ?? []).slice(0, 50),
         comments: [],
         completed: false,
         completedAt: null,
@@ -903,25 +955,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const existing = dataRef.current.tasks.find((t) => t.id === taskId);
       if (!existing) return;
 
+      const safePatch: Partial<Task> = { ...patch };
+      if (safePatch.title !== undefined) {
+        safePatch.title = safePatch.title.slice(0, 500);
+      }
+      if (safePatch.description !== undefined) {
+        safePatch.description = safePatch.description.slice(0, 5000);
+      }
+      if (safePatch.labelIds && safePatch.labelIds.length > 50) {
+        pushToast('Máximo 50 etiquetas por tarea.');
+        safePatch.labelIds = safePatch.labelIds.slice(0, 50);
+      }
+      if (safePatch.reminders && safePatch.reminders.length > 25) {
+        pushToast('Máximo 25 recordatorios por tarea.');
+        safePatch.reminders = safePatch.reminders.slice(0, 25);
+      }
+      if (safePatch.attachments && safePatch.attachments.length > 50) {
+        pushToast('Máximo 50 archivos vinculados por tarea.');
+        safePatch.attachments = safePatch.attachments.slice(0, 50);
+      }
+      if (safePatch.comments && safePatch.comments.length > 200) {
+        pushToast('Máximo 200 comentarios por tarea.');
+        safePatch.comments = safePatch.comments.slice(0, 200);
+      }
+
       // Si cambia la fecha de vencimiento, trasladar recordatorios aún no notificados
-      let nextReminders = patch.reminders ?? existing.reminders;
+      let nextReminders = safePatch.reminders ?? existing.reminders;
       if (
-        patch.dueDate !== undefined &&
-        patch.dueDate !== null &&
-        patch.dueDate !== existing.dueDate &&
-        patch.reminders === undefined &&
+        safePatch.dueDate !== undefined &&
+        safePatch.dueDate !== null &&
+        safePatch.dueDate !== existing.dueDate &&
+        safePatch.reminders === undefined &&
         existing.reminders.length > 0
       ) {
         nextReminders = existing.reminders.map((r) =>
           !r.notified && (!existing.dueDate || r.date === existing.dueDate)
-            ? { ...r, date: patch.dueDate as string }
+            ? { ...r, date: safePatch.dueDate as string }
             : r
         );
       }
 
       const updated: Task = {
         ...existing,
-        ...patch,
+        ...safePatch,
         reminders: nextReminders,
         updatedAt: new Date().toISOString(),
       };
@@ -934,7 +1010,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logActivity('task_edited', updated);
       }
     },
-    [logActivity, syncUpsert]
+    [logActivity, pushToast, syncUpsert]
   );
 
   const reorderTask = useCallback(
@@ -1467,13 +1543,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addComment = useCallback(
     (taskId: string, text: string) => {
-      const clean = text.trim();
+      const clean = text.trim().slice(0, 5000);
       if (!clean) return;
       const task = dataRef.current.tasks.find((t) => t.id === taskId);
       if (!task) return;
+      if (task.comments.length >= 200) {
+        pushToast('Máximo 200 comentarios por tarea.');
+        return;
+      }
       const comment = {
         id: generateId('cmt'),
-        author: dataRef.current.settings.displayName || 'Tú',
+        author: (dataRef.current.settings.displayName || 'Tú').slice(0, 120),
         text: clean,
         createdAt: new Date().toISOString(),
       };
@@ -1487,9 +1567,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
       }));
       syncUpsert('tasks', updated);
-      logActivity('comment_added', updated, clean);
+      logActivity('comment_added', updated, clean.slice(0, 1000));
     },
-    [logActivity, syncUpsert]
+    [logActivity, pushToast, syncUpsert]
   );
 
   const deleteComment = useCallback(
@@ -1515,6 +1595,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (taskId: string, attachment: DriveAttachment) => {
       const task = dataRef.current.tasks.find((t) => t.id === taskId);
       if (!task) return;
+      if (task.attachments.length >= 50) {
+        pushToast('Máximo 50 archivos vinculados por tarea.');
+        return;
+      }
       const updated: Task = {
         ...task,
         attachments: [...task.attachments, attachment],
@@ -1526,7 +1610,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       syncUpsert('tasks', updated);
     },
-    [syncUpsert]
+    [pushToast, syncUpsert]
   );
 
   const removeAttachment = useCallback(
@@ -1549,7 +1633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addSection = useCallback(
     (projectId: string, name: string): Section => {
-      const clean = name.trim();
+      const clean = name.trim().slice(0, 120);
       const count = dataRef.current.sections.filter((s) => s.projectId === projectId).length;
       const sec: Section = {
         id: generateId('sec'),
@@ -1573,7 +1657,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ): Project => {
       const project: Project = {
         id: generateId('proj'),
-        name: payload.name.trim(),
+        name: payload.name.trim().slice(0, 120),
         color: payload.color,
         icon: payload.icon,
         parentId: payload.parentId ?? null,
@@ -1629,7 +1713,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('No se puede mover un proyecto dentro de sí mismo o de un subproyecto.');
         return;
       }
-      const updated = { ...existing, ...patch };
+      const safePatch =
+        patch.name !== undefined ? { ...patch, name: patch.name.slice(0, 120) } : patch;
+      const updated = { ...existing, ...safePatch };
       setData((prev) => ({
         ...prev,
         projects: prev.projects.map((p) => (p.id === projectId ? updated : p)),
@@ -1715,7 +1801,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (sectionId: string, patch: Partial<Section>) => {
       const existing = dataRef.current.sections.find((s) => s.id === sectionId);
       if (!existing) return;
-      const updated = { ...existing, ...patch };
+      const safePatch =
+        patch.name !== undefined ? { ...patch, name: patch.name.slice(0, 120) } : patch;
+      const updated = { ...existing, ...safePatch };
       setData((prev) => ({
         ...prev,
         sections: prev.sections.map((s) => (s.id === sectionId ? updated : s)),
@@ -1761,7 +1849,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (labelId: string, patch: Partial<Label>) => {
       const existing = dataRef.current.labels.find((l) => l.id === labelId);
       if (!existing) return;
-      const updated = { ...existing, ...patch };
+      const safePatch =
+        patch.name !== undefined ? { ...patch, name: patch.name.slice(0, 80) } : patch;
+      const updated = { ...existing, ...safePatch };
       setData((prev) => ({
         ...prev,
         labels: prev.labels.map((l) => (l.id === labelId ? updated : l)),
@@ -1817,6 +1907,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (payload: Omit<CustomFilter, 'id' | 'order'>): CustomFilter => {
       const filter: CustomFilter = {
         ...payload,
+        name: payload.name.slice(0, 120),
+        query: payload.query.slice(0, 500),
+        description: payload.description.slice(0, 500),
         id: generateId('flt'),
         order: dataRef.current.filters.length,
       };
@@ -1831,7 +1924,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (filterId: string, patch: Partial<CustomFilter>) => {
       const existing = dataRef.current.filters.find((f) => f.id === filterId);
       if (!existing) return;
-      const updated = { ...existing, ...patch };
+      const safePatch: Partial<CustomFilter> = { ...patch };
+      if (safePatch.name !== undefined) safePatch.name = safePatch.name.slice(0, 120);
+      if (safePatch.query !== undefined) safePatch.query = safePatch.query.slice(0, 500);
+      if (safePatch.description !== undefined) {
+        safePatch.description = safePatch.description.slice(0, 500);
+      }
+      const updated = { ...existing, ...safePatch };
       setData((prev) => ({
         ...prev,
         filters: prev.filters.map((f) => (f.id === filterId ? updated : f)),
@@ -1862,7 +1961,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateSettings = useCallback(
     (patch: Partial<UserSettings>) => {
       const current = dataRef.current;
-      const next = { ...current.settings, ...patch };
+      const safePatch: Partial<UserSettings> = { ...patch };
+      if (safePatch.dailyGoal !== undefined) {
+        safePatch.dailyGoal = clampGoal(safePatch.dailyGoal, 500);
+      }
+      if (safePatch.weeklyGoal !== undefined) {
+        safePatch.weeklyGoal = clampGoal(safePatch.weeklyGoal, 5000);
+      }
+      if (safePatch.displayName !== undefined) {
+        safePatch.displayName = safePatch.displayName.slice(0, 120);
+      }
+      if (safePatch.googleDrive && typeof safePatch.googleDrive.clientId === 'string') {
+        safePatch.googleDrive = {
+          ...safePatch.googleDrive,
+          clientId: safePatch.googleDrive.clientId.slice(0, 200),
+        };
+      }
+      const next = { ...current.settings, ...safePatch };
       commitData({ ...current, settings: next });
       syncSettings(next);
     },
@@ -1987,12 +2102,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     stopCloudSubscription();
     cloudSyncReadyRef.current = false;
     if (driveToken) {
-      try {
-        window.google?.accounts?.oauth2?.revoke?.(driveToken, () => {});
-      } catch {
-        // Silenciar si GSI no está cargado
-      }
-      setDriveToken(null);
+      revokeDriveAccessToken(driveToken);
+      setDriveSession(null, null);
     }
     clearUndoStack();
     setSelectedTaskId(null);
@@ -2007,7 +2118,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     commitData(freshSeed);
     await clearFirestoreLocalCache();
     pushToast('Sesión cerrada. Se limpiaron los datos locales de este dispositivo.');
-  }, [clearUndoStack, commitData, driveToken, pushToast, stopCloudSubscription]);
+  }, [clearUndoStack, commitData, driveToken, pushToast, setDriveSession, stopCloudSubscription]);
+
+  const deleteCloudAccountAndData = useCallback(async () => {
+    const uid = userRef.current?.uid;
+    if (!uid) return;
+    stopCloudSubscription();
+    cloudSyncReadyRef.current = false;
+    setCloudSyncing(true);
+    setCloudError(null);
+    try {
+      await deleteAllCloudUserData(uid);
+      await deleteCurrentFirebaseUser();
+      if (driveToken) {
+        revokeDriveAccessToken(driveToken);
+        setDriveSession(null, null);
+      }
+      clearUndoStack();
+      setSelectedTaskId(null);
+      setSelectedTaskIds(new Set());
+      setPendingCloudMerge(null);
+      setCloudError(null);
+      setCloudUser(null);
+      clearLocalWorkspaceStorage();
+      const freshSeed = createSeedData();
+      skipNextLocalSaveRef.current = true;
+      commitData(freshSeed);
+      await clearFirestoreLocalCache();
+      pushToast('Tu cuenta y todos tus datos en la nube se eliminaron permanentemente.');
+    } catch {
+      if (userRef.current?.uid === uid) {
+        cloudSyncReadyRef.current = true;
+        startCloudSubscription(uid);
+      }
+      const msg =
+        'No se pudo eliminar tu cuenta por completo. Vuelve a iniciar sesión e inténtalo de nuevo.';
+      setCloudError(msg);
+      pushToast(msg);
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, [
+    clearUndoStack,
+    commitData,
+    driveToken,
+    pushToast,
+    setDriveSession,
+    startCloudSubscription,
+    stopCloudSubscription,
+  ]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -2045,12 +2204,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cloudUser,
       cloudSyncing,
       cloudError,
+      clearCloudError,
       pendingCloudMerge,
       resolveCloudMerge,
       migrateLocalToCloud,
       signOutCloud,
+      deleteCloudAccountAndData,
       driveToken,
+      driveTokenExpiresAt,
       setDriveToken,
+      setDriveSession,
       canInstallPwa: Boolean(installPromptEvent),
       isInstalledPwa,
       isIos,
@@ -2119,11 +2282,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cloudUser,
       cloudSyncing,
       cloudError,
+      clearCloudError,
       pendingCloudMerge,
       resolveCloudMerge,
       migrateLocalToCloud,
       signOutCloud,
+      deleteCloudAccountAndData,
       driveToken,
+      driveTokenExpiresAt,
+      setDriveToken,
+      setDriveSession,
       installPromptEvent,
       isInstalledPwa,
       isIos,

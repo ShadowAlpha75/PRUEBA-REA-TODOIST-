@@ -26,7 +26,9 @@ service cloud.firestore {
     }
 
     function hasValidId(data, docId) {
-      return data.id is string && data.id.size() > 0 && data.id.size() <= 120 && data.id == docId;
+      return data.id is string
+        && data.id.matches('^[a-zA-Z0-9_-]{1,120}$')
+        && data.id == docId;
     }
 
     function areImmutableFieldsUnchanged(fields) {
@@ -45,6 +47,33 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
     }
 
+    function isHexColor(val) {
+      return val is string && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidRecurrence(rec) {
+      return rec is map
+        && rec.keys().hasAll(['frequency', 'interval', 'label'])
+        && rec.keys().hasOnly(['frequency', 'interval', 'weekday', 'dayOfMonth', 'label'])
+        && rec.frequency in ['daily', 'workdays', 'weekends', 'weekly', 'monthly']
+        && rec.interval is int && rec.interval >= 1 && rec.interval <= 365
+        && (!('weekday' in rec) || rec.weekday == null || (rec.weekday is int && rec.weekday >= 0 && rec.weekday <= 6))
+        && (!('dayOfMonth' in rec) || rec.dayOfMonth == null || (rec.dayOfMonth is int && rec.dayOfMonth >= 1 && rec.dayOfMonth <= 31))
+        && isStrLen(rec.label, 0, 120);
+    }
+
+    function isValidGoogleDrive(gd) {
+      return gd is map
+        && gd.keys().hasAll(['autoBackup'])
+        && gd.keys().hasOnly(['clientId', 'folderId', 'backupFileId', 'lastSyncAt', 'lastSyncEmail', 'autoBackup'])
+        && gd.autoBackup is bool
+        && isOptionalStrLen(gd, 'clientId', 200)
+        && isOptionalStrLen(gd, 'folderId', 120)
+        && isOptionalStrLen(gd, 'backupFileId', 120)
+        && isOptionalStrLen(gd, 'lastSyncAt', 64)
+        && isOptionalStrLen(gd, 'lastSyncEmail', 200);
+    }
+
     function isValidProject(data) {
       return data.keys().hasAll([
         'id', 'name', 'color', 'icon', 'isFavorite', 'isInbox',
@@ -55,9 +84,10 @@ service cloud.firestore {
           'viewLayout', 'sortBy', 'groupBy', 'showCompleted', 'order', 'archived', 'createdAt'
         ])
         && isStrLen(data.name, 1, 120)
-        && isStrLen(data.color, 1, 32)
+        && isHexColor(data.color)
         && isStrLen(data.icon, 1, 40)
         && isOptionalStrLen(data, 'parentId', 120)
+        && (!('parentId' in data) || data.parentId == null || data.parentId != data.id)
         && data.isFavorite is bool
         && data.isInbox is bool
         && data.viewLayout in ['list', 'board', 'calendar']
@@ -98,12 +128,13 @@ service cloud.firestore {
         && isStrLen(data.projectId, 1, 120)
         && isOptionalStrLen(data, 'sectionId', 120)
         && isOptionalStrLen(data, 'parentId', 120)
+        && (!('parentId' in data) || data.parentId == null || data.parentId != data.id)
         && data.priority is int
         && data.priority >= 1 && data.priority <= 4
         && isOptionalStrLen(data, 'dueDate', 32)
         && isOptionalStrLen(data, 'dueTime', 16)
         && isOptionalNumRange(data, 'durationMinutes', 1, 1440)
-        && (!('recurrence' in data) || data.recurrence == null || (data.recurrence is map && data.recurrence.keys().size() <= 8))
+        && (!('recurrence' in data) || data.recurrence == null || isValidRecurrence(data.recurrence))
         && isOptionalStrLen(data, 'deadline', 32)
         && data.labelIds is list && data.labelIds.size() <= 50
         && data.reminders is list && data.reminders.size() <= 25
@@ -121,7 +152,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'color', 'isFavorite', 'order'])
         && data.keys().hasOnly(['id', 'name', 'color', 'isFavorite', 'order'])
         && isStrLen(data.name, 1, 80)
-        && isStrLen(data.color, 1, 32)
+        && isHexColor(data.color)
         && data.isFavorite is bool
         && data.order is number
         && data.order >= -10000 && data.order <= 1000000;
@@ -133,7 +164,7 @@ service cloud.firestore {
         && isStrLen(data.name, 1, 120)
         && isStrLen(data.query, 1, 500)
         && isStrLen(data.description, 0, 500)
-        && isStrLen(data.color, 1, 32)
+        && isHexColor(data.color)
         && data.isFavorite is bool
         && data.order is number
         && data.order >= -10000 && data.order <= 1000000;
@@ -174,7 +205,7 @@ service cloud.firestore {
       ])
         && data.keys().hasOnly([
           'displayName', 'dailyGoal', 'weeklyGoal', 'karmaEnabled', 'karmaPoints',
-          'karmaHistory', 'daysOff', 'vacationMode', 'celebrationsEnabled',
+          'karmaHistory', 'daysOff', 'vacationMode', 'vacationStartedAt', 'celebrationsEnabled',
           'soundEnabled', 'hapticsEnabled', 'lastOverduePenaltyDate', 'currentDailyStreak',
           'longestDailyStreak', 'currentWeeklyStreak', 'longestWeeklyStreak',
           'theme', 'googleDrive', 'viewPrefs', 'joinedAt'
@@ -186,7 +217,9 @@ service cloud.firestore {
         && data.karmaPoints is number && data.karmaPoints >= 0 && data.karmaPoints <= 10000000
         && data.karmaHistory is list && data.karmaHistory.size() <= 35
         && data.daysOff is list && data.daysOff.size() <= 7
+        && data.daysOff.hasOnly([0, 1, 2, 3, 4, 5, 6])
         && data.vacationMode is bool
+        && isOptionalStrLen(data, 'vacationStartedAt', 32)
         && data.celebrationsEnabled is bool
         && data.soundEnabled is bool
         && data.hapticsEnabled is bool
@@ -196,7 +229,7 @@ service cloud.firestore {
         && data.currentWeeklyStreak is number && data.currentWeeklyStreak >= 0 && data.currentWeeklyStreak <= 20000
         && data.longestWeeklyStreak is number && data.longestWeeklyStreak >= 0 && data.longestWeeklyStreak <= 20000
         && data.theme in ['light', 'dark', 'system']
-        && data.googleDrive is map && data.googleDrive.keys().size() <= 10
+        && isValidGoogleDrive(data.googleDrive)
         && data.viewPrefs is map && data.viewPrefs.keys().size() <= 100
         && isStrLen(data.joinedAt, 1, 64);
     }
@@ -264,7 +297,7 @@ service cloud.firestore {
           && isValidActivity(request.resource.data);
         allow update: if isOwner(userId)
           && hasValidId(request.resource.data, eventId)
-          && areImmutableFieldsUnchanged(['id'])
+          && areImmutableFieldsUnchanged(['id', 'type', 'taskId', 'taskTitle', 'projectId', 'projectName', 'details', 'timestamp'])
           && isValidActivity(request.resource.data);
       }
 
@@ -275,13 +308,16 @@ service cloud.firestore {
           && isValidCompletion(request.resource.data);
         allow update: if isOwner(userId)
           && hasValidId(request.resource.data, completionId)
-          && areImmutableFieldsUnchanged(['id'])
+          && areImmutableFieldsUnchanged(['id', 'taskId', 'projectId', 'completedAt', 'karmaDelta', 'isRecurring'])
           && isValidCompletion(request.resource.data);
       }
 
       match /settings/profile {
-        allow get, list, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
+        allow get, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidUserSettings(request.resource.data);
+        allow update: if isOwner(userId)
+          && areImmutableFieldsUnchanged(['joinedAt'])
           && isValidUserSettings(request.resource.data);
       }
     }

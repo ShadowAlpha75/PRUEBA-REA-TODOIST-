@@ -41,6 +41,11 @@ export interface KarmaLevelInfo {
   pointsToNext: number;
 }
 
+export function clampGoal(raw: unknown, max: number): number {
+  const n = Math.round(Number(raw));
+  return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
+}
+
 export function getKarmaLevelInfo(points: number): KarmaLevelInfo {
   const safePts = Math.max(0, points);
   let idx = 0;

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   CloudUpload,
@@ -19,8 +19,11 @@ import {
   downloadTextFile,
   exportToGoogleSheetsInDrive,
   getEffectiveDriveClientId,
+  loadGoogleIdentityScript,
   requestDriveAccessToken,
   restoreBackupFromDrive,
+  revokeDriveAccessToken,
+  sanitizeExternalUrl,
   uploadBackupToDrive,
 } from '../services/googleDrive';
 import type { SheetExportField } from '../services/googleDrive';
@@ -29,7 +32,7 @@ export const DriveSyncView: React.FC = () => {
   const {
     data,
     driveToken,
-    setDriveToken,
+    setDriveSession,
     updateSettings,
     replaceWorkspaceData,
     setSelectedTaskId,
@@ -56,6 +59,12 @@ export const DriveSyncView: React.FC = () => {
 
   const effectiveClientId = getEffectiveDriveClientId(clientIdInput);
   const todayStr = getTodayStr();
+
+  useEffect(() => {
+    void loadGoogleIdentityScript().catch(() => {
+      // Se reintentará al pulsar Conectar Google Drive
+    });
+  }, []);
 
   const tasksForExport = useMemo(() => {
     return data.tasks.filter((t) => {
@@ -87,13 +96,14 @@ export const DriveSyncView: React.FC = () => {
     setStatusError(null);
     setBusy(true);
     try {
-      if (clientIdInput.trim() !== (data.settings.googleDrive.clientId ?? '')) {
+      const trimmedId = clientIdInput.trim().slice(0, 200);
+      if (trimmedId !== (data.settings.googleDrive.clientId ?? '')) {
         updateSettings({
-          googleDrive: { ...data.settings.googleDrive, clientId: clientIdInput.trim() },
+          googleDrive: { ...data.settings.googleDrive, clientId: trimmedId || undefined },
         });
       }
-      const token = await requestDriveAccessToken(effectiveClientId);
-      setDriveToken(token);
+      const session = await requestDriveAccessToken(effectiveClientId);
+      setDriveSession(session.accessToken, session.expiresAt);
       pushToast('Conectado correctamente con Google Drive');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'No se pudo conectar con Google Drive.');
@@ -323,7 +333,10 @@ export const DriveSyncView: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  onClick={() => setDriveToken(null)}
+                  onClick={() => {
+                    revokeDriveAccessToken(driveToken);
+                    setDriveSession(null, null);
+                  }}
                 >
                   Desconectar
                 </button>
@@ -360,6 +373,7 @@ export const DriveSyncView: React.FC = () => {
               <input
                 id="drive-client-id"
                 className="input mono-input"
+                maxLength={200}
                 value={clientIdInput}
                 onChange={(e) => setClientIdInput(e.target.value)}
                 placeholder={
@@ -499,18 +513,22 @@ export const DriveSyncView: React.FC = () => {
             </button>
           </div>
 
-          {lastSheetUrl && (
-            <div className="alert-banner success" style={{ marginTop: 10 }}>
-              <a
-                href={lastSheetUrl}
-                target="_blank"
-                rel="noreferrer"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}
-              >
-                <ExternalLink size={14} aria-hidden="true" /> Abrir hoja en Google Drive
-              </a>
-            </div>
-          )}
+          {lastSheetUrl && (() => {
+            const safeSheetUrl = sanitizeExternalUrl(lastSheetUrl);
+            if (!safeSheetUrl) return null;
+            return (
+              <div className="alert-banner success" style={{ marginTop: 10 }}>
+                <a
+                  href={safeSheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}
+                >
+                  <ExternalLink size={14} aria-hidden="true" /> Abrir hoja en Google Drive
+                </a>
+              </div>
+            );
+          })()}
         </section>
       </div>
 
@@ -532,39 +550,54 @@ export const DriveSyncView: React.FC = () => {
           </p>
         ) : (
           <div>
-            {allAttachments.map(({ taskId, taskTitle, att }) => (
-              <div key={att.id} className="flat-row">
-                <div style={{ minWidth: 0 }}>
-                  <a
-                    href={att.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 'var(--text-body)',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <ExternalLink size={14} aria-hidden="true" /> {att.name}
-                  </a>
-                  <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
-                    Tarea:{' '}
-                    <button
-                      type="button"
-                      style={{ color: 'var(--accent-text)', textDecoration: 'underline' }}
-                      onClick={() => setSelectedTaskId(taskId)}
-                    >
-                      {taskTitle}
-                    </button>
+            {allAttachments.map(({ taskId, taskTitle, att }) => {
+              const safeAttUrl = sanitizeExternalUrl(att.url);
+              return (
+                <div key={att.id} className="flat-row">
+                  <div style={{ minWidth: 0 }}>
+                    {safeAttUrl ? (
+                      <a
+                        href={safeAttUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 'var(--text-body)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}
+                      >
+                        <ExternalLink size={14} aria-hidden="true" /> {att.name}
+                      </a>
+                    ) : (
+                      <span
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 'var(--text-body)',
+                          color: 'var(--text-tertiary)',
+                        }}
+                      >
+                        {att.name} (enlace inválido)
+                      </span>
+                    )}
+                    <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                      Tarea:{' '}
+                      <button
+                        type="button"
+                        style={{ color: 'var(--accent-text)', textDecoration: 'underline' }}
+                        onClick={() => setSelectedTaskId(taskId)}
+                      >
+                        {taskTitle}
+                      </button>
+                    </div>
                   </div>
+                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+                    {DRIVE_KIND_LABELS_ES[att.kind]}
+                  </span>
                 </div>
-                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
-                  {DRIVE_KIND_LABELS_ES[att.kind]}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

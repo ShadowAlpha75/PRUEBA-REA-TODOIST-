@@ -2,8 +2,10 @@ import { deleteApp, getApps, initializeApp } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  deleteUser,
   getAuth,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -102,7 +104,31 @@ export function getFirebaseServices(): FirebaseConfigState {
   return cachedState;
 }
 
+export type AppCloudErrorCode =
+  | 'permission-denied'
+  | 'auth'
+  | 'validation'
+  | 'network'
+  | 'unknown';
+
+export class AppCloudError extends Error {
+  code: AppCloudErrorCode;
+  userMessage: string;
+
+  constructor(code: AppCloudErrorCode, userMessage: string, technicalDetail?: string) {
+    super(userMessage);
+    this.name = 'AppCloudError';
+    this.code = code;
+    this.userMessage = userMessage;
+    if (import.meta.env.DEV && technicalDetail) {
+      this.cause = technicalDetail;
+    }
+  }
+}
+
 export function isPermissionError(error: unknown): boolean {
+  const code = getAuthErrorCode(error);
+  if (code === 'permission-denied') return true;
   const msg = error instanceof Error ? error.message : String(error);
   return (
     msg.includes('Missing or insufficient permissions') ||
@@ -116,22 +142,40 @@ export function handleFirestoreError(
   path: string | null
 ): never {
   const u = getFirebaseServices().auth?.currentUser;
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const isDev = Boolean(import.meta.env.DEV);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage,
     operationType,
     path,
-    authInfo: {
-      userId: u?.uid,
-      email: u?.email,
-      emailVerified: u?.emailVerified,
-      isAnonymous: u?.isAnonymous,
-      tenantId: u?.tenantId,
-      providerInfo:
-        u?.providerData?.map((p) => ({ providerId: p.providerId, email: p.email })) || [],
-    },
+    authInfo: isDev
+      ? {
+          userId: u?.uid,
+          email: u?.email,
+          emailVerified: u?.emailVerified,
+          isAnonymous: u?.isAnonymous,
+          tenantId: u?.tenantId,
+          providerInfo:
+            u?.providerData?.map((p) => ({ providerId: p.providerId, email: p.email })) || [],
+        }
+      : {
+          userId: u?.uid ? '[redacted]' : null,
+          emailVerified: u?.emailVerified ?? null,
+          isAnonymous: u?.isAnonymous ?? null,
+        },
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  if (isDev) {
+    console.error('Cloud sync error:', JSON.stringify(errInfo));
+  }
+  const userMessage =
+    operationType === OperationType.GET || operationType === OperationType.LIST
+      ? 'No se pudieron cargar tus datos sincronizados. Revisa tu sesión o inténtalo más tarde.'
+      : 'No se pudo guardar un cambio en la nube. Revisa que los datos sean válidos e inténtalo de nuevo.';
+  throw new AppCloudError(
+    isPermissionError(error) ? 'permission-denied' : 'validation',
+    userMessage,
+    isDev ? JSON.stringify(errInfo) : undefined
+  );
 }
 
 export function isEmbeddedFrame(): boolean {
@@ -196,13 +240,17 @@ export function isInAppBrowser(): boolean {
 export function getAndroidChromeIntentUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
-    const hostAndPath = `${u.host}${u.pathname}${u.search}${u.hash}`;
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+      return '#';
+    }
+    const cleanUrl = `${u.protocol}//${u.host}${u.pathname}`;
+    const hostAndPath = `${u.host}${u.pathname}`;
     const scheme = u.protocol.replace(':', '');
     return `intent://${hostAndPath}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(
-      rawUrl
+      cleanUrl
     )};end`;
   } catch {
-    return rawUrl;
+    return '#';
   }
 }
 
@@ -295,4 +343,23 @@ export async function logoutFirebase(): Promise<void> {
   const { auth } = getFirebaseServices();
   if (!auth) return;
   await signOut(auth);
+}
+
+export async function deleteCurrentFirebaseUser(): Promise<void> {
+  const { auth } = getFirebaseServices();
+  const user = auth?.currentUser;
+  if (!user) return;
+  try {
+    await deleteUser(user);
+  } catch (err) {
+    const code = getAuthErrorCode(err);
+    if (code === 'auth/requires-recent-login') {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      await reauthenticateWithPopup(user, provider);
+      await deleteUser(user);
+      return;
+    }
+    throw err;
+  }
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Filter, Pencil, Plus, Star, Tag, Trash2, Check, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { evaluateFilterQuery } from '../lib/filterEngine';
@@ -50,10 +50,20 @@ export const FiltersLabelsView: React.FC = () => {
     setEditLabelColor(color);
   };
 
+  const filterCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    const now = new Date();
+    for (const f of data.filters) {
+      const segs = evaluateFilterQuery(f.query, data, now);
+      counts.set(f.id, new Set(segs.flatMap((s) => s.tasks.map((t) => t.id))).size);
+    }
+    return counts;
+  }, [data]);
+
   const saveEditLabel = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingLabelId) return;
-    const clean = editLabelName.trim().replace(/^@/, '');
+    const clean = editLabelName.trim().replace(/^@/, '').slice(0, 80);
     if (!clean) return;
     const dup = data.labels.some(
       (l) => l.id !== editingLabelId && l.name.toLowerCase() === clean.toLowerCase()
@@ -116,10 +126,7 @@ export const FiltersLabelsView: React.FC = () => {
 
         <div>
           {data.filters.map((f) => {
-            const matchCount = evaluateFilterQuery(f.query, data).reduce(
-              (sum, seg) => sum + seg.tasks.length,
-              0
-            );
+            const matchCount = filterCounts.get(f.id) ?? 0;
             return (
               <div
                 key={f.id}
@@ -230,6 +237,7 @@ export const FiltersLabelsView: React.FC = () => {
               <input
                 autoFocus
                 className="input"
+                maxLength={80}
                 style={{ flex: 1, minWidth: 160 }}
                 value={newLabelName}
                 onChange={(e) => {
@@ -273,6 +281,7 @@ export const FiltersLabelsView: React.FC = () => {
                   <input
                     autoFocus
                     className="input"
+                    maxLength={80}
                     style={{ flex: 1, minWidth: 140 }}
                     value={editLabelName}
                     onChange={(e) => setEditLabelName(e.target.value)}

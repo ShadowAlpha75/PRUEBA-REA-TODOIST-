@@ -1,0 +1,6 @@
+{
+  "firestore": {
+    "database": "tasks-done-db",
+    "rules": "firestore.rules"
+  }
+}

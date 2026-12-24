@@ -60,4 +60,11 @@ La aplicación estará disponible en `http://localhost:5173`.
 1. Importa este repositorio en [Vercel](https://vercel.com/).
 2. Framework preset: **Vite** (`Build Command`: `npm run build`, `Output Directory`: `dist`).
 3. Añade las variables de entorno de `.env.example` en **Project Settings → Environment Variables**.
-4. `vercel.json` ya incluye las reescrituras SPA y la cabecera `Cross-Origin-Opener-Policy: same-origin-allow-popups` necesaria para los popups OAuth de Firebase y Google Drive.
+4. `vercel.json` ya incluye las reescrituras SPA y las cabeceras de seguridad (`Cross-Origin-Opener-Policy: same-origin-allow-popups`, `X-Frame-Options: DENY`, `Strict-Transport-Security`, `Permissions-Policy` y `Content-Security-Policy`).
+
+## Seguridad operativa en Google Cloud Console
+
+- Restringe la clave pública web (`apiKey` de `firebase-applet-config.json`) en **APIs & Services → Credentials** mediante **HTTP referrers** permitidos (tu dominio de Vercel, GitHub Pages y `localhost` solo en desarrollo) y **API restrictions** limitándola únicamente a **Identity Toolkit API**, **Token Service API** y **Cloud Firestore API**.
+- Evalúa activar **Firebase App Check** (reCAPTCHA Enterprise o reCAPTCHA v3) para proteger Firestore frente a tráfico automatizado fuera de la app.
+- Recuerda que en el flujo actual de OAuth de Drive se carga el script de Google Identity Services bajo demanda al abrir la vista de Google Drive.
+

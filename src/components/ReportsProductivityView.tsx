@@ -13,12 +13,14 @@ import { useApp } from '../context/AppContext';
 import { addDays, getTodayStr, toLocalDateFromIso } from '../lib/dateUtils';
 import {
   KARMA_LEVELS,
+  clampGoal,
   computeProductivityStats,
   getKarmaLevelInfo,
 } from '../lib/karmaEngine';
 import type { PeriodBarData } from '../lib/karmaEngine';
 import {
   downloadTextFile,
+  escapeCsvCell,
   exportActivityMarkdown,
   exportToGoogleSheetsInDrive,
   getActivityEventLabel,
@@ -158,13 +160,6 @@ const StackedBarChart: React.FC<{ bars: PeriodBarData[]; goal: number }> = ({ ba
   );
 };
 
-function escapeCsv(val: string): string {
-  if (val.includes('"') || val.includes(',') || val.includes('\n')) {
-    return `"${val.replace(/"/g, '""')}"`;
-  }
-  return val;
-}
-
 function buildActivityCsv(events: ActivityEvent[]): string {
   const header = 'Fecha,Tipo,Tarea,Proyecto,Detalles';
   const rows = events.map((ev) =>
@@ -175,7 +170,7 @@ function buildActivityCsv(events: ActivityEvent[]): string {
       ev.projectName,
       ev.details ?? '',
     ]
-      .map(escapeCsv)
+      .map(escapeCsvCell)
       .join(',')
   );
   return `\uFEFF${[header, ...rows].join('\r\n')}`;
@@ -602,7 +597,7 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
                   className="input"
                   value={data.settings.dailyGoal}
                   onChange={(e) =>
-                    updateSettings({ dailyGoal: Math.max(0, Number(e.target.value)) })
+                    updateSettings({ dailyGoal: clampGoal(e.target.value, 50) })
                   }
                 />
               </div>
@@ -616,7 +611,7 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
                   className="input"
                   value={data.settings.weeklyGoal}
                   onChange={(e) =>
-                    updateSettings({ weeklyGoal: Math.max(0, Number(e.target.value)) })
+                    updateSettings({ weeklyGoal: clampGoal(e.target.value, 250) })
                   }
                 />
               </div>

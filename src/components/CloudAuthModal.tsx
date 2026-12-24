@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, CheckCircle2, Cloud, Copy, ExternalLink, LogOut, RefreshCw, X } from 'lucide-react';
+import { Check, CheckCircle2, Cloud, Copy, ExternalLink, LogOut, RefreshCw, Trash2, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { SPRING_UI } from '../lib/physics';
@@ -35,14 +35,6 @@ const GoogleMark: React.FC = () => (
   </svg>
 );
 
-function formatCloudErrorMessage(raw: string | null): string | null {
-  if (!raw) return null;
-  if (raw.trim().startsWith('{')) {
-    return 'No se pudo acceder a tus datos sincronizados. Vuelve a iniciar sesión e inténtalo de nuevo.';
-  }
-  return raw;
-}
-
 export const CloudAuthModal: React.FC = () => {
   const {
     cloudModalOpen,
@@ -54,6 +46,8 @@ export const CloudAuthModal: React.FC = () => {
     resolveCloudMerge,
     migrateLocalToCloud,
     signOutCloud,
+    deleteCloudAccountAndData,
+    requestConfirm,
     data,
     isIos,
     isInstalledPwa,
@@ -147,8 +141,31 @@ export const CloudAuthModal: React.FC = () => {
   };
 
   const initials = (cloudUser?.displayName || cloudUser?.email || 'TD').slice(0, 2).toUpperCase();
-  const visibleError = formError || formatCloudErrorMessage(cloudError);
+  const visibleError = formError || cloudError;
   const externalUrl = typeof window !== 'undefined' ? window.location.href : '#';
+
+  const handleDeleteAccount = () => {
+    requestConfirm({
+      title: 'Eliminar mi cuenta y datos',
+      message:
+        'Se borrarán permanentemente tus datos guardados en la nube y en este dispositivo. Esta acción no se puede deshacer.',
+      confirmLabel: 'Continuar',
+      danger: true,
+      onConfirm: () => {
+        requestConfirm({
+          title: 'Confirmación definitiva',
+          message:
+            '¿Seguro que deseas eliminar tu cuenta de Google asociada y todas tus tareas sincronizadas de forma irreversible?',
+          confirmLabel: 'Eliminar definitivamente',
+          danger: true,
+          onConfirm: () => {
+            setCloudModalOpen(false);
+            void deleteCloudAccountAndData();
+          },
+        });
+      },
+    });
+  };
 
   const handleCopyLink = async () => {
     try {
@@ -358,6 +375,14 @@ export const CloudAuthModal: React.FC = () => {
                       onClick={() => void signOutCloud()}
                     >
                       <LogOut size={14} aria-hidden="true" /> Cerrar sesión
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ color: 'var(--danger)' }}
+                      onClick={handleDeleteAccount}
+                    >
+                      <Trash2 size={14} aria-hidden="true" /> Eliminar mi cuenta y datos en la nube
                     </button>
                   </div>
                 </div>

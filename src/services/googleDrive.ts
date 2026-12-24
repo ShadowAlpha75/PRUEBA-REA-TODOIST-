@@ -81,25 +81,112 @@ export function sanitizeExternalUrl(rawUrl: string): string | null {
   }
 }
 
+export class DriveApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'DriveApiError';
+    this.status = status;
+  }
+}
+
+export interface DriveAccessTokenResult {
+  accessToken: string;
+  expiresAt: number;
+}
+
+const DRIVE_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const GSI_SRC = 'https://accounts.google.com/gsi/client';
+let gsiLoadPromise: Promise<void> | null = null;
+let onUnauthorizedCallback: (() => void) | null = null;
+
+export function setDriveUnauthorizedHandler(fn: (() => void) | null): void {
+  onUnauthorizedCallback = fn;
+}
+
+function validateDriveId(id: string): string {
+  const clean = id.trim();
+  if (!DRIVE_ID_RE.test(clean)) {
+    throw new Error('Identificador de archivo de Google Drive inválido.');
+  }
+  return encodeURIComponent(clean);
+}
+
+function createMultipartBoundary(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `tasksDone-${crypto.randomUUID()}`;
+  }
+  return `tasksDone-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export function loadGoogleIdentityScript(): Promise<void> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve();
+  }
+  if (window.google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  if (gsiLoadPromise) return gsiLoadPromise;
+
+  gsiLoadPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${GSI_SRC}"]`);
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener(
+        'error',
+        () => {
+          gsiLoadPromise = null;
+          reject(new Error('No se pudo cargar el servicio de conexión de Google.'));
+        },
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = GSI_SRC;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gsiLoadPromise = null;
+      script.remove();
+      reject(new Error('No se pudo cargar el servicio de conexión de Google.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return gsiLoadPromise;
+}
+
+export function revokeDriveAccessToken(token: string | null): void {
+  if (!token || typeof window === 'undefined') return;
+  try {
+    window.google?.accounts?.oauth2?.revoke?.(token, () => {});
+  } catch {
+    // Silenciar si GSI no está inicializado
+  }
+}
+
 export function getEffectiveDriveClientId(overrideId?: string): string {
   const envClientId = import.meta.env.VITE_GOOGLE_DRIVE_CLIENT_ID?.trim();
   if (envClientId) return envClientId;
   return (overrideId ?? '').trim();
 }
 
-export function requestDriveAccessToken(clientId: string): Promise<string> {
+export async function requestDriveAccessToken(clientId: string): Promise<DriveAccessTokenResult> {
+  if (!clientId) {
+    throw new Error(
+      'Añade la clave de conexión de Google en la sección de configuración avanzada para vincular tu Drive.'
+    );
+  }
+  await loadGoogleIdentityScript();
   return new Promise((resolve, reject) => {
-    if (!clientId) {
-      reject(
-        new Error(
-          'Añade la clave de conexión de Google en la sección de configuración avanzada para vincular tu Drive.'
-        )
-      );
-      return;
-    }
     const oauth2 = window.google?.accounts?.oauth2;
     if (!oauth2) {
-      reject(new Error('El servicio de acceso de Google aún no está listo. Inténtalo en unos segundos.'));
+      reject(
+        new Error('El servicio de acceso de Google aún no está listo. Inténtalo en unos segundos.')
+      );
       return;
     }
     const tokenClient = oauth2.initTokenClient({
@@ -114,7 +201,12 @@ export function requestDriveAccessToken(clientId: string): Promise<string> {
           );
           return;
         }
-        resolve(resp.access_token);
+        const expiresInSec = Number(resp.expires_in ?? 3600);
+        const safeSec = Number.isFinite(expiresInSec) && expiresInSec > 0 ? expiresInSec : 3600;
+        resolve({
+          accessToken: resp.access_token,
+          expiresAt: Date.now() + safeSec * 1000,
+        });
       },
       error_callback: (err) => {
         reject(new Error(err.message || 'Acceso a Google Drive cancelado o bloqueado.'));
@@ -122,6 +214,19 @@ export function requestDriveAccessToken(clientId: string): Promise<string> {
     });
     tokenClient.requestAccessToken({ prompt: '' });
   });
+}
+
+function mapDriveHttpError(status: number): string {
+  if (status === 401) return 'Tu sesión de Google Drive ha caducado. Vuelve a conectar.';
+  if (status === 403) return 'Sin permisos suficientes para acceder a este archivo en Google Drive.';
+  if (status === 404) return 'No se encontró el archivo o carpeta en Google Drive.';
+  if (status === 429) {
+    return 'Demasiadas solicitudes a Google Drive. Espera unos segundos e inténtalo de nuevo.';
+  }
+  if (status >= 500) {
+    return 'Google Drive no está disponible temporalmente. Inténtalo más tarde.';
+  }
+  return 'Error al comunicarse con Google Drive.';
 }
 
 async function driveFetch(token: string, url: string, init: RequestInit = {}): Promise<Response> {
@@ -133,8 +238,14 @@ async function driveFetch(token: string, url: string, init: RequestInit = {}): P
     },
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`No se pudo completar la operación en Google Drive (${res.status}): ${text.slice(0, 160)}`);
+    if (import.meta.env.DEV) {
+      const text = await res.text().catch(() => '');
+      console.error(`Drive HTTP ${res.status}:`, text.slice(0, 300));
+    }
+    if (res.status === 401 && onUnauthorizedCallback) {
+      onUnauthorizedCallback();
+    }
+    throw new DriveApiError(res.status, mapDriveHttpError(res.status));
   }
   return res;
 }
@@ -169,22 +280,37 @@ export async function uploadBackupToDrive(
   data: WorkspaceData
 ): Promise<{ folderId: string; fileId: string; syncedAt: string }> {
   const folderId = await ensureTasksDoneFolder(token);
+  const safeFolderId = validateDriveId(folderId);
   const q = encodeURIComponent(
-    `name = '${BACKUP_FILE_NAME}' and '${folderId}' in parents and trashed = false`
+    `name = '${BACKUP_FILE_NAME}' and '${decodeURIComponent(safeFolderId)}' in parents and trashed = false`
   );
   const searchRes = await driveFetch(
     token,
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`
   );
   const existing = (await searchRes.json()) as { files?: { id: string }[] };
-  const payload = JSON.stringify(data, null, 2);
+  const payload = JSON.stringify(
+    {
+      ...data,
+      settings: {
+        ...data.settings,
+        googleDrive: {
+          ...data.settings.googleDrive,
+          clientId: undefined,
+        },
+      },
+    },
+    null,
+    2
+  );
 
   let fileId: string;
   if (existing.files && existing.files.length > 0) {
     fileId = existing.files[0].id;
+    const safeFileId = validateDriveId(fileId);
     await driveFetch(
       token,
-      `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
+      `https://www.googleapis.com/upload/drive/v3/files/${safeFileId}?uploadType=media`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -197,7 +323,7 @@ export async function uploadBackupToDrive(
       parents: [folderId],
       mimeType: 'application/json',
     };
-    const boundary = '-------tasksDoneBoundary';
+    const boundary = createMultipartBoundary();
     const body =
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
       `--${boundary}\r\nContent-Type: application/json\r\n\r\n${payload}\r\n--${boundary}--`;
@@ -219,8 +345,9 @@ export async function uploadBackupToDrive(
 
 export async function restoreBackupFromDrive(token: string): Promise<WorkspaceData> {
   const folderId = await ensureTasksDoneFolder(token);
+  const safeFolderId = validateDriveId(folderId);
   const q = encodeURIComponent(
-    `name = '${BACKUP_FILE_NAME}' and '${folderId}' in parents and trashed = false`
+    `name = '${BACKUP_FILE_NAME}' and '${decodeURIComponent(safeFolderId)}' in parents and trashed = false`
   );
   const searchRes = await driveFetch(
     token,
@@ -230,9 +357,10 @@ export async function restoreBackupFromDrive(token: string): Promise<WorkspaceDa
   if (!json.files || json.files.length === 0) {
     throw new Error('No se encontró ninguna copia previa en tu carpeta "Tasks Done" de Google Drive.');
   }
+  const safeFileId = validateDriveId(json.files[0].id);
   const fileRes = await driveFetch(
     token,
-    `https://www.googleapis.com/drive/v3/files/${json.files[0].id}?alt=media`
+    `https://www.googleapis.com/drive/v3/files/${safeFileId}?alt=media`
   );
   return (await fileRes.json()) as WorkspaceData;
 }
@@ -248,7 +376,7 @@ export async function exportToGoogleSheetsInDrive(
     parents: [folderId],
     mimeType: 'application/vnd.google-apps.spreadsheet',
   };
-  const boundary = '-------tasksDoneSheetsBoundary';
+  const boundary = createMultipartBoundary();
   const body =
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
     `--${boundary}\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n${csvContent}\r\n--${boundary}--`;
@@ -274,9 +402,15 @@ export async function listDriveAppFiles(token: string): Promise<DriveFileEntry[]
   return json.files ?? [];
 }
 
-function escapeCsvCell(val: string | number | null | undefined): string {
-  const str = String(val ?? '');
-  if (str.includes('"') || str.includes(',') || str.includes('\n')) {
+/**
+ * Escapa celdas CSV y neutraliza inyección de fórmulas en hojas de cálculo (CWE-1236).
+ */
+export function escapeCsvCell(val: string | number | null | undefined): string {
+  let str = String(val ?? '');
+  if (/^[\t\r\n ]*[=+\-@]|^[\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
@@ -345,11 +479,17 @@ const EVENT_LABELS_ES: Record<ActivityEvent['type'], string> = {
   comment_deleted: 'Comentario eliminado',
 };
 
+export function escapeMdCell(val: string | null | undefined): string {
+  return String(val ?? '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\|/g, '\\|');
+}
+
 export function exportActivityMarkdown(events: ActivityEvent[], presetLabel: string): string {
   const lines = [
     `# Reporte de actividad: Tasks Done`,
     ``,
-    `- **Filtro / Preset:** ${presetLabel}`,
+    `- **Filtro / Preset:** ${escapeMdCell(presetLabel)}`,
     `- **Generado:** ${new Date().toLocaleString('es-ES')}`,
     `- **Total de eventos:** ${events.length}`,
     ``,
@@ -358,10 +498,12 @@ export function exportActivityMarkdown(events: ActivityEvent[], presetLabel: str
   ];
 
   for (const e of events) {
-    const dt = new Date(e.timestamp).toLocaleString('es-ES');
-    const cleanTitle = e.taskTitle.replace(/\|/g, '\\|');
-    const cleanDetails = (e.details ?? '').replace(/\|/g, '\\|');
-    lines.push(`| ${dt} | ${EVENT_LABELS_ES[e.type]} | ${cleanTitle} | ${e.projectName} | ${cleanDetails} |`);
+    const dt = escapeMdCell(new Date(e.timestamp).toLocaleString('es-ES'));
+    const typeLabel = escapeMdCell(EVENT_LABELS_ES[e.type]);
+    const cleanTitle = escapeMdCell(e.taskTitle);
+    const cleanProj = escapeMdCell(e.projectName);
+    const cleanDetails = escapeMdCell(e.details);
+    lines.push(`| ${dt} | ${typeLabel} | ${cleanTitle} | ${cleanProj} | ${cleanDetails} |`);
   }
 
   return lines.join('\n');
@@ -382,14 +524,24 @@ export function detectDriveKind(url: string, name = ''): DriveFileKind {
   return 'file';
 }
 
+export function isGoogleDriveHost(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === 'drive.google.com' || host === 'docs.google.com';
+  } catch {
+    return false;
+  }
+}
+
 export function parseGoogleDriveUrl(
   rawUrl: string,
   customName?: string
 ): { name: string; url: string; kind: DriveFileKind; driveFileId?: string } | null {
   const safeUrl = sanitizeExternalUrl(rawUrl);
   if (!safeUrl) return null;
+  const isGoogle = isGoogleDriveHost(safeUrl);
   const kind = detectDriveKind(safeUrl, customName);
-  const idMatch = safeUrl.match(/\/(?:d|folders)\/([a-zA-Z0-9_-]{10,})/);
+  const idMatch = isGoogle ? safeUrl.match(/\/(?:d|folders)\/([a-zA-Z0-9_-]{10,})/) : null;
   const kindNames: Record<DriveFileKind, string> = {
     doc: 'Documento de Google',
     sheet: 'Hoja de cálculo de Google',
@@ -400,9 +552,9 @@ export function parseGoogleDriveUrl(
     file: 'Archivo de Google Drive',
   };
   return {
-    name: customName?.trim() || kindNames[kind],
+    name: customName?.trim() || (isGoogle ? kindNames[kind] : 'Enlace externo'),
     url: safeUrl,
-    kind,
+    kind: isGoogle ? kind : 'file',
     driveFileId: idMatch?.[1],
   };
 }

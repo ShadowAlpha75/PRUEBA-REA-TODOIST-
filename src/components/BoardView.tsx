@@ -374,6 +374,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <input
                 autoFocus
                 className="input"
+                maxLength={120}
                 value={newColName}
                 onChange={(e) => setNewColName(e.target.value)}
                 onKeyDown={(e) => {

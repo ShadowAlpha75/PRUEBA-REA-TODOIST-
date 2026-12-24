@@ -277,6 +277,14 @@ function sanitizeRecurrence(raw: unknown): RecurrenceRule | null {
   ) {
     rule.weekday = raw.weekday;
   }
+  if (
+    typeof raw.dayOfMonth === 'number' &&
+    Number.isInteger(raw.dayOfMonth) &&
+    raw.dayOfMonth >= 1 &&
+    raw.dayOfMonth <= 31
+  ) {
+    rule.dayOfMonth = raw.dayOfMonth;
+  }
   return rule;
 }
 
@@ -577,6 +585,7 @@ function sanitizeSettings(
       : fallback.theme;
 
   const lastOverduePenaltyDate = sanitizeOptionalString(raw.lastOverduePenaltyDate, 32);
+  const vacationStartedAt = sanitizeOptionalString(raw.vacationStartedAt, 32);
 
   const settings: UserSettings = {
     displayName: sanitizeString(raw.displayName, 120, fallback.displayName),
@@ -616,6 +625,9 @@ function sanitizeSettings(
 
   if (lastOverduePenaltyDate) {
     settings.lastOverduePenaltyDate = lastOverduePenaltyDate;
+  }
+  if (vacationStartedAt) {
+    settings.vacationStartedAt = vacationStartedAt;
   }
 
   return settings;
@@ -799,6 +811,27 @@ export async function cloudSaveSettings(uid: string, settings: UserSettings): Pr
   }
 }
 
+function sanitizeTaskFromCloud(raw: Task): Task {
+  const nowIso = new Date().toISOString();
+  const attachments = Array.isArray(raw.attachments)
+    ? raw.attachments
+        .slice(0, 50)
+        .map((a, i) => sanitizeAttachment(a, nowIso, i))
+        .filter((a): a is DriveAttachment => a !== null)
+    : [];
+  const comments = Array.isArray(raw.comments)
+    ? raw.comments
+        .slice(0, 200)
+        .map((c, i) => sanitizeComment(c, nowIso, i))
+        .filter((c): c is TaskComment => c !== null)
+    : [];
+  return { ...raw, attachments, comments };
+}
+
+function sanitizeColoredFromCloud<T extends { color: string }>(raw: T): T {
+  return { ...raw, color: sanitizeHexColor(raw.color) };
+}
+
 export async function fetchCloudSnapshot(uid: string): Promise<WorkspaceData | null> {
   const db = getDbOrNull();
   if (!db) return null;
@@ -821,15 +854,23 @@ export async function fetchCloudSnapshot(uid: string): Promise<WorkspaceData | n
     }
 
     const seed = createSeedData();
-    const tasks = taskSnap.docs.map((d) => d.data() as Task).sort((a, b) => a.order - b.order);
+    const tasks = taskSnap.docs
+      .map((d) => sanitizeTaskFromCloud(d.data() as Task))
+      .sort((a, b) => a.order - b.order);
     const completions = cmpSnap.docs.map((d) => d.data() as CompletionRecord);
 
     return {
-      projects: projSnap.docs.map((d) => d.data() as Project).sort((a, b) => a.order - b.order),
+      projects: projSnap.docs
+        .map((d) => sanitizeColoredFromCloud(d.data() as Project))
+        .sort((a, b) => a.order - b.order),
       sections: secSnap.docs.map((d) => d.data() as Section).sort((a, b) => a.order - b.order),
       tasks,
-      labels: lblSnap.docs.map((d) => d.data() as Label).sort((a, b) => a.order - b.order),
-      filters: fltSnap.docs.map((d) => d.data() as CustomFilter).sort((a, b) => a.order - b.order),
+      labels: lblSnap.docs
+        .map((d) => sanitizeColoredFromCloud(d.data() as Label))
+        .sort((a, b) => a.order - b.order),
+      filters: fltSnap.docs
+        .map((d) => sanitizeColoredFromCloud(d.data() as CustomFilter))
+        .sort((a, b) => a.order - b.order),
       activity: actSnap.docs
         .map((d) => d.data() as ActivityEvent)
         .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1)),
@@ -901,14 +942,20 @@ function hasImmutableConflict(
     return (
       remote.type !== incoming.type ||
       remote.taskId !== incoming.taskId ||
+      remote.taskTitle !== incoming.taskTitle ||
+      remote.projectId !== incoming.projectId ||
+      remote.projectName !== incoming.projectName ||
+      (remote.details ?? null) !== (incoming.details ?? null) ||
       remote.timestamp !== incoming.timestamp
     );
   }
   if (col === 'completions') {
     return (
       remote.taskId !== incoming.taskId ||
+      remote.projectId !== incoming.projectId ||
       remote.completedAt !== incoming.completedAt ||
-      remote.karmaDelta !== incoming.karmaDelta
+      remote.karmaDelta !== incoming.karmaDelta ||
+      remote.isRecurring !== incoming.isRecurring
     );
   }
   return false;
@@ -1048,7 +1095,9 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
     onSnapshot(
       collection(db, 'users', uid, 'projects'),
       (snap) => {
-        const projects = snap.docs.map((d) => d.data() as Project).sort((a, b) => a.order - b.order);
+        const projects = snap.docs
+          .map((d) => sanitizeColoredFromCloud(d.data() as Project))
+          .sort((a, b) => a.order - b.order);
         handlers.onUpdate({ projects });
       },
       (err) => reportError(OperationType.LIST, `users/${uid}/projects`, err)
@@ -1070,7 +1119,9 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
     onSnapshot(
       collection(db, 'users', uid, 'tasks'),
       (snap) => {
-        const tasks = snap.docs.map((d) => d.data() as Task).sort((a, b) => a.order - b.order);
+        const tasks = snap.docs
+          .map((d) => sanitizeTaskFromCloud(d.data() as Task))
+          .sort((a, b) => a.order - b.order);
         handlers.onUpdate({ tasks });
       },
       (err) => reportError(OperationType.LIST, `users/${uid}/tasks`, err)
@@ -1081,7 +1132,9 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
     onSnapshot(
       collection(db, 'users', uid, 'labels'),
       (snap) => {
-        const labels = snap.docs.map((d) => d.data() as Label).sort((a, b) => a.order - b.order);
+        const labels = snap.docs
+          .map((d) => sanitizeColoredFromCloud(d.data() as Label))
+          .sort((a, b) => a.order - b.order);
         handlers.onUpdate({ labels });
       },
       (err) => reportError(OperationType.LIST, `users/${uid}/labels`, err)
@@ -1092,7 +1145,9 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
     onSnapshot(
       collection(db, 'users', uid, 'filters'),
       (snap) => {
-        const filters = snap.docs.map((d) => d.data() as CustomFilter).sort((a, b) => a.order - b.order);
+        const filters = snap.docs
+          .map((d) => sanitizeColoredFromCloud(d.data() as CustomFilter))
+          .sort((a, b) => a.order - b.order);
         handlers.onUpdate({ filters });
       },
       (err) => reportError(OperationType.LIST, `users/${uid}/filters`, err)
@@ -1138,4 +1193,43 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
   return () => {
     unsubs.forEach((fn) => fn());
   };
+}
+
+export async function deleteAllCloudUserData(uid: string): Promise<void> {
+  const db = getDbOrNull();
+  if (!db) return;
+
+  const colKeys: CollectionKey[] = [
+    'projects',
+    'sections',
+    'tasks',
+    'labels',
+    'filters',
+    'activity',
+    'completions',
+  ];
+
+  try {
+    const deleteRefs: Array<ReturnType<typeof doc>> = [];
+    for (const col of colKeys) {
+      const snap = await getDocs(collection(db, 'users', uid, col));
+      snap.docs.forEach((d) => {
+        deleteRefs.push(doc(db, 'users', uid, col, d.id));
+      });
+    }
+    deleteRefs.push(doc(db, 'users', uid, 'settings', 'profile'));
+
+    for (let i = 0; i < deleteRefs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const ref of deleteRefs.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+    }
+    throw err;
+  }
 }

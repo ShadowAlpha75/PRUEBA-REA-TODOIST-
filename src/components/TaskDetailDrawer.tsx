@@ -29,6 +29,7 @@ import {
   getActivityEventLabel,
   listDriveAppFiles,
   parseGoogleDriveUrl,
+  sanitizeExternalUrl,
 } from '../services/googleDrive';
 import type { DriveFileEntry } from '../services/googleDrive';
 import { PRIORITY_META } from '../types/models';
@@ -373,6 +374,7 @@ export const TaskDetailDrawer: React.FC = () => {
                   <input
                     className="quick-add-title-input"
                     aria-label="Título de la tarea"
+                    maxLength={500}
                     style={{
                       textDecoration: task.completed ? 'line-through' : 'none',
                     }}
@@ -392,6 +394,7 @@ export const TaskDetailDrawer: React.FC = () => {
                   <textarea
                     className="textarea"
                     aria-label="Descripción de la tarea"
+                    maxLength={5000}
                     style={{ marginTop: 8, minHeight: 72 }}
                     value={draftDescription}
                     placeholder="Añade una descripción, enlaces o contexto..."
@@ -746,6 +749,7 @@ export const TaskDetailDrawer: React.FC = () => {
                 <form onSubmit={handleAddSubtask} style={{ display: 'flex', gap: 8 }}>
                   <input
                     className="input"
+                    maxLength={500}
                     value={newSubtaskTitle}
                     onChange={(e) => setNewSubtaskTitle(e.target.value)}
                     placeholder="Añadir subtarea..."
@@ -798,45 +802,72 @@ export const TaskDetailDrawer: React.FC = () => {
                   </div>
                 </div>
 
-                {task.attachments.map((att) => (
-                  <div key={att.id} className="flat-row" style={{ padding: '7px 0' }}>
-                    <a
-                      href={att.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 7,
-                        fontSize: 'var(--text-body)',
-                        minWidth: 0,
-                        flex: 1,
-                      }}
-                    >
-                      <ExternalLink size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
-                      <span
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
+                {task.attachments.map((att) => {
+                  const safeUrl = sanitizeExternalUrl(att.url);
+                  return (
+                    <div key={att.id} className="flat-row" style={{ padding: '7px 0' }}>
+                      {safeUrl ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            fontSize: 'var(--text-body)',
+                            minWidth: 0,
+                            flex: 1,
+                          }}
+                        >
+                          <ExternalLink size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {att.name}
+                          </span>
+                          <span style={{ color: 'var(--text-tertiary)', fontSize: 'var(--text-sm)' }}>
+                            {DRIVE_KIND_LABELS_ES[att.kind]}
+                          </span>
+                        </a>
+                      ) : (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            fontSize: 'var(--text-body)',
+                            color: 'var(--text-tertiary)',
+                            minWidth: 0,
+                            flex: 1,
+                          }}
+                        >
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {att.name} (enlace inválido)
+                          </span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn sm"
+                        onClick={() => removeAttachment(task.id, att.id)}
+                        aria-label="Desvincular archivo"
                       >
-                        {att.name}
-                      </span>
-                      <span style={{ color: 'var(--text-tertiary)', fontSize: 'var(--text-sm)' }}>
-                        {DRIVE_KIND_LABELS_ES[att.kind]}
-                      </span>
-                    </a>
-                    <button
-                      type="button"
-                      className="icon-btn sm"
-                      onClick={() => removeAttachment(task.id, att.id)}
-                      aria-label="Desvincular archivo"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                ))}
+                        <X size={14} />
+                      </button>
+                    </div>
+                  );
+                })}
 
                 {drivePickerOpen && (
                   <div
@@ -872,10 +903,14 @@ export const TaskDetailDrawer: React.FC = () => {
                             type="button"
                             className="nav-item"
                             onClick={() => {
+                              const safeFileUrl =
+                                sanitizeExternalUrl(
+                                  f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`
+                                ) ?? `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/view`;
                               addAttachment(task.id, {
                                 id: generateId('att'),
                                 name: f.name,
-                                url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+                                url: safeFileUrl,
                                 kind: f.mimeType.includes('spreadsheet')
                                   ? 'sheet'
                                   : f.mimeType.includes('document')
@@ -989,6 +1024,7 @@ export const TaskDetailDrawer: React.FC = () => {
                 >
                   <input
                     className="input"
+                    maxLength={5000}
                     value={newComment}
                     onChange={(e) => setNewComment(e.target.value)}
                     placeholder="Escribe un comentario..."
