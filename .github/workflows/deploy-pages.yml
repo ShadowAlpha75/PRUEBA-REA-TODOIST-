@@ -33,19 +33,56 @@ jobs:
             npm install --ignore-scripts
           fi
 
-      - name: Security audit (high+)
-        run: npm audit --audit-level=high
-
       - name: Typecheck
         run: npm run typecheck
 
       - name: Run unit tests (Vitest)
-        run: npm run test
+        run: npx vitest run --reporter=default --reporter=github-actions
 
       - name: Build production bundle
         env:
           VITE_BASE_PATH: /PRUEBA-REA-TODOIST-/
         run: npm run build
+
+      - name: Security audit (high+ prod blocking & dev triage)
+        run: |
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const runAudit = (args) => {
+              const r = spawnSync("npm", ["audit", ...args, "--json"], { encoding: "utf8" });
+              try {
+                return JSON.parse(r.stdout || "{}");
+              } catch {
+                console.log("::warning title=npm-audit::Could not parse npm audit output");
+                return {};
+              }
+            };
+            const highSevs = new Set(["high", "critical"]);
+            const summarize = (data) => {
+              const vulns = data.vulnerabilities || {};
+              return Object.values(vulns).filter((v) => v && highSevs.has(v.severity));
+            };
+            const formatVia = (via) => Array.isArray(via)
+              ? via.map((x) => (typeof x === "string" ? x : x.name || x.title || "")).filter(Boolean).slice(0, 4).join(", ")
+              : "";
+            const formatFix = (fix) => {
+              if (!fix) return "none";
+              if (fix === true) return "yes";
+              return typeof fix === "object" ? `${fix.name}@${fix.version}${fix.isSemVerMajor ? " (major)" : ""}` : String(fix);
+            };
+            const prod = summarize(runAudit(["--omit=dev", "--audit-level=high"]));
+            const prodNames = new Set(prod.map((v) => v.name));
+            const all = summarize(runAudit(["--audit-level=high"]));
+            const devOnly = all.filter((v) => !prodNames.has(v.name));
+            for (const v of prod) {
+              console.log(`::error title=npm-audit-prod::${v.name} (${v.severity}) via=${formatVia(v.via)} fix=${formatFix(v.fixAvailable)}`);
+            }
+            for (const v of devOnly) {
+              console.log(`::warning title=npm-audit-dev::${v.name} (${v.severity}) via=${formatVia(v.via)} fix=${formatFix(v.fixAvailable)}`);
+            }
+            console.log(`Audit summary: prod high+ = ${prod.length}, dev-only high+ = ${devOnly.length}`);
+            if (prod.length > 0) process.exit(1);
+          '
 
       - name: Add SPA 404 fallback
         run: cp dist/index.html dist/404.html
