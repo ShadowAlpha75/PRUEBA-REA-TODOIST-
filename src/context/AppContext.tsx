@@ -48,20 +48,30 @@ import {
   registerServiceWorker,
 } from '../lib/pwa';
 import type { BeforeInstallPromptEvent } from '../lib/pwa';
-import { isFirebaseConfigured, logoutFirebase, subscribeToAuth } from '../services/firebase';
+import { createSeedData } from '../data/seedData';
+import {
+  clearFirestoreLocalCache,
+  isFirebaseConfigured,
+  logoutFirebase,
+  subscribeToAuth,
+} from '../services/firebase';
 import {
   clearLocalWorkspaceModified,
+  clearLocalWorkspaceStorage,
   cloudDeleteItem,
   cloudSaveSettings,
   cloudUploadFullWorkspace,
   cloudUpsertItem,
   fetchCloudSnapshot,
+  getLastCloudUid,
   hasLocalWorkspaceModifications,
   loadLocalWorkspace,
   markLocalWorkspaceModified,
   mergeWorkspaces,
   resetLocalWorkspace,
+  sanitizeWorkspaceImport,
   saveLocalWorkspace,
+  setLastCloudUid,
   subscribeToCloudWorkspace,
 } from '../services/dataRepository';
 import type { CollectionKey } from '../services/dataRepository';
@@ -286,10 +296,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const userRef = useRef<User | null>(cloudUser);
   userRef.current = cloudUser;
   const unsubCloudRef = useRef<(() => void) | null>(null);
+  const cloudSyncReadyRef = useRef(false);
+  const skipNextLocalSaveRef = useRef(false);
   const overduePenaltyCheckedRef = useRef(false);
 
-  // Persistir copia local instantánea
+  const commitData = useCallback((next: WorkspaceData) => {
+    dataRef.current = next;
+    setData(next);
+  }, []);
+
+  // Persistir copia local instantánea (saltar durante limpieza explícita de cierre de sesión)
   useEffect(() => {
+    if (skipNextLocalSaveRef.current) {
+      skipNextLocalSaveRef.current = false;
+      return;
+    }
     saveLocalWorkspace(data);
   }, [data]);
 
@@ -402,6 +423,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   }, []);
 
+  const clearUndoStack = useCallback(() => {
+    undoStackRef.current = [];
+    setCanUndo(false);
+  }, []);
+
   const pushUndo = useCallback((label: string, undo: () => void): (() => void) => {
     const id = generateId('undo');
     let executed = false;
@@ -442,18 +468,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setConfirmDialog(null);
   }, []);
 
-  const syncUpsert = useCallback(<T extends { id: string }>(col: CollectionKey, item: T) => {
-    const uid = userRef.current?.uid;
-    if (uid) {
-      void cloudUpsertItem(uid, col, item).catch((err: Error) => setCloudError(err.message));
-    } else {
-      markLocalWorkspaceModified();
-    }
-  }, []);
+  const syncUpsert = useCallback(
+    <T extends { id: string }>(col: CollectionKey, item: T, markDirty = true) => {
+      const uid = userRef.current?.uid;
+      if (uid) {
+        if (!cloudSyncReadyRef.current) return;
+        void cloudUpsertItem(uid, col, item).catch((err: Error) => setCloudError(err.message));
+      } else if (markDirty) {
+        markLocalWorkspaceModified();
+      }
+    },
+    []
+  );
 
   const syncDelete = useCallback((col: CollectionKey, id: string) => {
     const uid = userRef.current?.uid;
     if (uid) {
+      if (!cloudSyncReadyRef.current) return;
       void cloudDeleteItem(uid, col, id).catch((err: Error) => setCloudError(err.message));
     } else {
       markLocalWorkspaceModified();
@@ -463,6 +494,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncSettings = useCallback((settings: UserSettings, markDirty = true) => {
     const uid = userRef.current?.uid;
     if (uid) {
+      if (!cloudSyncReadyRef.current) return;
       void cloudSaveSettings(uid, settings).catch((err: Error) => setCloudError(err.message));
     } else if (markDirty) {
       markLocalWorkspaceModified();
@@ -475,32 +507,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     overduePenaltyCheckedRef.current = true;
     const res = applyDailyOverduePenaltyIfNeeded(dataRef.current);
     if (res.updated) {
-      setData((prev) => ({ ...prev, settings: res.settings }));
+      commitData({ ...dataRef.current, settings: res.settings });
       syncSettings(res.settings, false);
       if (res.penaltyApplied > 0) {
         pushToast(`Karma ajustado (-${res.penaltyApplied}) por tareas con 5 o más días de retraso`);
       }
     }
-  }, [pushToast, syncSettings]);
+  }, [commitData, pushToast, syncSettings]);
 
-  const startCloudSubscription = useCallback((uid: string) => {
+  const stopCloudSubscription = useCallback(() => {
     if (unsubCloudRef.current) {
       unsubCloudRef.current();
       unsubCloudRef.current = null;
     }
-    unsubCloudRef.current = subscribeToCloudWorkspace(uid, {
-      onUpdate: (partial) => {
-        setData((prev) => ({ ...prev, ...partial }));
-        setCloudSyncing(false);
-      },
-      onError: (err) => {
-        setCloudError(err.message);
-        setCloudSyncing(false);
-      },
-    });
   }, []);
 
-  // Escuchar sesión de Google y sincronizar sin sobrescribir cambios locales
+  const startCloudSubscription = useCallback(
+    (uid: string) => {
+      stopCloudSubscription();
+      unsubCloudRef.current = subscribeToCloudWorkspace(uid, {
+        onUpdate: (partial) => {
+          setData((prev) => ({ ...prev, ...partial }));
+          setCloudSyncing(false);
+        },
+        onError: (err) => {
+          setCloudError(err.message);
+          setCloudSyncing(false);
+        },
+      });
+    },
+    [stopCloudSubscription]
+  );
+
+  const runWithPausedCloudListeners = useCallback(
+    async <T,>(uid: string, fn: () => Promise<T>): Promise<T> => {
+      stopCloudSubscription();
+      try {
+        return await fn();
+      } finally {
+        if (userRef.current?.uid === uid && cloudSyncReadyRef.current) {
+          startCloudSubscription(uid);
+        }
+      }
+    },
+    [startCloudSubscription, stopCloudSubscription]
+  );
+
+  // Escuchar sesión de Google y sincronizar sin sobrescribir cambios locales ni filtrar entre cuentas
   useEffect(() => {
     if (!firebaseConfigured) return undefined;
 
@@ -509,16 +562,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const unsubAuth = subscribeToAuth((user) => {
       const runId = ++authRunId;
+      cloudSyncReadyRef.current = false;
       setCloudUser(user);
       setCloudError(null);
-      if (unsubCloudRef.current) {
-        unsubCloudRef.current();
-        unsubCloudRef.current = null;
-      }
+      stopCloudSubscription();
       if (!user) {
+        clearUndoStack();
         setPendingCloudMerge(null);
         setCloudSyncing(false);
         return;
+      }
+
+      const previousUid = getLastCloudUid();
+      const switchedAccount = Boolean(previousUid && previousUid !== user.uid);
+      if (switchedAccount) {
+        clearUndoStack();
       }
 
       setCloudSyncing(true);
@@ -527,23 +585,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const snapshot = await fetchCloudSnapshot(user.uid);
           if (disposed || runId !== authRunId) return;
           if (!snapshot) {
+            if (switchedAccount) {
+              // Usuario B nuevo en el mismo dispositivo: nunca subir datos locales del Usuario A
+              const cleanSeed = createSeedData();
+              commitData(cleanSeed);
+              saveLocalWorkspace(cleanSeed);
+              clearLocalWorkspaceModified();
+              setLastCloudUid(user.uid);
+              setPendingCloudMerge(null);
+              await cloudUploadFullWorkspace(user.uid, cleanSeed, false);
+              if (disposed || runId !== authRunId) return;
+              startCloudSubscription(user.uid);
+              cloudSyncReadyRef.current = true;
+              setCloudSyncing(false);
+              pushToast('Cuenta de Google conectada con un espacio limpio.');
+              return;
+            }
             await cloudUploadFullWorkspace(user.uid, dataRef.current, false);
             if (disposed || runId !== authRunId) return;
             clearLocalWorkspaceModified();
+            setLastCloudUid(user.uid);
             setPendingCloudMerge(null);
             startCloudSubscription(user.uid);
+            cloudSyncReadyRef.current = true;
             setCloudSyncing(false);
             pushToast('Cuenta de Google conectada. Tus datos están sincronizados.');
             return;
           }
-          if (!hasLocalWorkspaceModifications()) {
-            setData(snapshot);
+          if (switchedAccount || !hasLocalWorkspaceModifications()) {
+            commitData(snapshot);
             saveLocalWorkspace(snapshot);
+            clearLocalWorkspaceModified();
+            setLastCloudUid(user.uid);
             setPendingCloudMerge(null);
             startCloudSubscription(user.uid);
+            cloudSyncReadyRef.current = true;
             setCloudSyncing(false);
             pushToast('Datos sincronizados desde tu cuenta de Google.');
           } else {
+            cloudSyncReadyRef.current = false;
             setPendingCloudMerge({ uid: user.uid, cloudData: snapshot });
             setCloudModalOpen(true);
             setCloudSyncing(false);
@@ -558,13 +638,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       disposed = true;
+      cloudSyncReadyRef.current = false;
       unsubAuth();
-      if (unsubCloudRef.current) {
-        unsubCloudRef.current();
-        unsubCloudRef.current = null;
-      }
+      stopCloudSubscription();
     };
-  }, [firebaseConfigured, pushToast, startCloudSubscription]);
+  }, [clearUndoStack, commitData, firebaseConfigured, pushToast, startCloudSubscription, stopCloudSubscription]);
 
   const resolveCloudMerge = useCallback(
     async (choice: 'merge' | 'cloud' | 'local') => {
@@ -572,31 +650,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!pending) return;
       setCloudSyncing(true);
       setCloudError(null);
+      cloudSyncReadyRef.current = false;
+      clearUndoStack();
       try {
         if (choice === 'cloud') {
-          setData(pending.cloudData);
+          commitData(pending.cloudData);
           saveLocalWorkspace(pending.cloudData);
           pushToast('Datos cargados desde tu cuenta de Google');
         } else if (choice === 'merge') {
           const merged = mergeWorkspaces(dataRef.current, pending.cloudData);
-          setData(merged);
+          commitData(merged);
           saveLocalWorkspace(merged);
           await cloudUploadFullWorkspace(pending.uid, merged, false);
           pushToast('Datos locales y de la nube combinados correctamente');
         } else {
+          stopCloudSubscription();
           await cloudUploadFullWorkspace(pending.uid, dataRef.current, true);
           pushToast('Tus datos locales se han subido a tu cuenta de Google');
         }
         clearLocalWorkspaceModified();
+        setLastCloudUid(pending.uid);
         setPendingCloudMerge(null);
         startCloudSubscription(pending.uid);
+        cloudSyncReadyRef.current = true;
       } catch (err) {
         setCloudError(err instanceof Error ? err.message : 'No se pudo sincronizar la fusión.');
       } finally {
         setCloudSyncing(false);
       }
     },
-    [pendingCloudMerge, pushToast, startCloudSubscription]
+    [clearUndoStack, commitData, pendingCloudMerge, pushToast, startCloudSubscription, stopCloudSubscription]
   );
 
   const logActivity = useCallback(
@@ -607,7 +690,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       advanced = false,
       exactUndoDelta?: number
     ) => {
-      const proj = dataRef.current.projects.find((p) => p.id === task.projectId);
+      const current = dataRef.current;
+      const proj = current.projects.find((p) => p.id === task.projectId);
       const event: ActivityEvent = {
         id: generateId('act'),
         type,
@@ -618,25 +702,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         details,
         timestamp: new Date().toISOString(),
       };
-      setData((prev) => {
-        const nextSettings = applyKarmaForEvent(
-          prev.settings,
-          type,
-          advanced,
-          new Date(),
-          exactUndoDelta
-        );
-        syncSettings(nextSettings);
-        return {
-          ...prev,
-          activity: [event, ...prev.activity].slice(0, 400),
-          settings: nextSettings,
-        };
+      const nextSettings = applyKarmaForEvent(
+        current.settings,
+        type,
+        advanced,
+        new Date(),
+        exactUndoDelta
+      );
+      commitData({
+        ...current,
+        activity: [event, ...current.activity].slice(0, 400),
+        settings: nextSettings,
       });
+      syncSettings(nextSettings);
       syncUpsert('activity', event);
       return event;
     },
-    [syncSettings, syncUpsert]
+    [commitData, syncSettings, syncUpsert]
   );
 
   // Revisión de recordatorios vencidos al abrir, cada 20 s y al volver a la pestaña
@@ -681,7 +763,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...prev,
           tasks: prev.tasks.map((t) => map.get(t.id) ?? t),
         }));
-        updatedTasks.forEach((t) => syncUpsert('tasks', t));
+        updatedTasks.forEach((t) => syncUpsert('tasks', t, false));
       }
     };
 
@@ -1008,26 +1090,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const undoFn = pushUndo(`completar "${existing.title}"`, () => {
           const subMap = new Map(prevSubtaskSnapshots.map((s) => [s.id, s]));
-          setData((prev) => {
-            const revertedSettings = applyKarmaDelta(
-              prev.settings,
-              -karmaDelta,
-              { completedInc: -1, advancedInc: -1 },
-              now,
-              true
-            );
-            syncSettings(revertedSettings);
-            return {
-              ...prev,
-              tasks: prev.tasks.map((t) => {
-                if (t.id === taskId) return prevTaskSnapshot;
-                return subMap.get(t.id) ?? t;
-              }),
-              completions: prev.completions.filter((c) => c.id !== compRec.id),
-              activity: prev.activity.filter((a) => a.id !== actEvent.id),
-              settings: revertedSettings,
-            };
+          const current = dataRef.current;
+          const revertedSettings = applyKarmaDelta(
+            current.settings,
+            -karmaDelta,
+            { completedInc: -1, advancedInc: -1 },
+            now,
+            true
+          );
+          commitData({
+            ...current,
+            tasks: current.tasks.map((t) => {
+              if (t.id === taskId) return prevTaskSnapshot;
+              return subMap.get(t.id) ?? t;
+            }),
+            completions: current.completions.filter((c) => c.id !== compRec.id),
+            activity: current.activity.filter((a) => a.id !== actEvent.id),
+            settings: revertedSettings,
           });
+          syncSettings(revertedSettings);
           syncUpsert('tasks', prevTaskSnapshot);
           prevSubtaskSnapshots.forEach((s) => syncUpsert('tasks', s));
           syncDelete('completions', compRec.id);
@@ -1147,6 +1228,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [
       checkGoalReachedAndUpdate,
+      commitData,
       logActivity,
       pushToast,
       pushUndo,
@@ -1197,42 +1279,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const ids = Array.from(selectedTaskIds);
       if (ids.length === 0) return;
       const idSet = new Set(ids);
-      const prevSnapshots = dataRef.current.tasks
+      const current = dataRef.current;
+      const prevSnapshots = current.tasks
         .filter((t) => idSet.has(t.id))
         .map((t) => ({ ...t }));
       const nowIso = new Date().toISOString();
       const updatedList: Task[] = [];
+      const nextTasks = current.tasks.map((t) => {
+        if (!idSet.has(t.id)) return t;
+        const next = { ...t, ...patch, updatedAt: nowIso };
+        updatedList.push(next);
+        return next;
+      });
 
-      setData((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => {
-          if (!idSet.has(t.id)) return t;
-          const next = { ...t, ...patch, updatedAt: nowIso };
-          updatedList.push(next);
-          return next;
-        }),
-      }));
+      commitData({
+        ...current,
+        tasks: nextTasks,
+      });
       updatedList.forEach((t) => syncUpsert('tasks', t));
 
       const undoFn = pushUndo(`editar ${ids.length} tareas`, () => {
         const map = new Map(prevSnapshots.map((t) => [t.id, t]));
-        setData((prev) => ({
-          ...prev,
-          tasks: prev.tasks.map((t) => map.get(t.id) ?? t),
-        }));
+        const latest = dataRef.current;
+        commitData({
+          ...latest,
+          tasks: latest.tasks.map((t) => map.get(t.id) ?? t),
+        });
         prevSnapshots.forEach((t) => syncUpsert('tasks', t));
       });
       pushToast(`${ids.length} tareas actualizadas`, 'Deshacer', undoFn);
       setSelectedTaskIds(new Set());
     },
-    [pushToast, pushUndo, selectedTaskIds, syncUpsert]
+    [commitData, pushToast, pushUndo, selectedTaskIds, syncUpsert]
   );
 
   const batchCompleteTasks = useCallback(() => {
     const ids = Array.from(selectedTaskIds);
     if (ids.length === 0) return;
     const idSet = new Set(ids);
-    const prevSnapshots = dataRef.current.tasks
+    const current = dataRef.current;
+    const prevSnapshots = current.tasks
       .filter((t) => idSet.has(t.id) && !t.completed)
       .map((t) => ({ ...t }));
     if (prevSnapshots.length === 0) {
@@ -1242,7 +1328,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const now = new Date();
     const nowIso = now.toISOString();
-    const { soundEnabled, hapticsEnabled } = dataRef.current.settings;
+    const { soundEnabled, hapticsEnabled } = current.settings;
     playSubtleCompletionFeedback(soundEnabled, hapticsEnabled);
 
     const addedCompletions: CompletionRecord[] = [];
@@ -1275,50 +1361,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const updMap = new Map(updatedTasks.map((t) => [t.id, t]));
     const addedCmpIds = new Set(addedCompletions.map((c) => c.id));
+    const nextSettings = applyKarmaDelta(
+      current.settings,
+      totalKarma,
+      { completedInc: addedCompletions.length },
+      now
+    );
 
-    setData((prev) => {
-      const nextSettings = applyKarmaDelta(
-        prev.settings,
-        totalKarma,
-        { completedInc: addedCompletions.length },
-        now
-      );
-      syncSettings(nextSettings);
-      return {
-        ...prev,
-        tasks: prev.tasks.map((t) => updMap.get(t.id) ?? t),
-        completions: [...prev.completions, ...addedCompletions],
-        settings: nextSettings,
-      };
+    commitData({
+      ...current,
+      tasks: current.tasks.map((t) => updMap.get(t.id) ?? t),
+      completions: [...current.completions, ...addedCompletions],
+      settings: nextSettings,
     });
+    syncSettings(nextSettings);
     updatedTasks.forEach((t) => syncUpsert('tasks', t));
     addedCompletions.forEach((c) => syncUpsert('completions', c));
 
     const undoFn = pushUndo(`completar ${updatedTasks.length} tareas`, () => {
       const snapMap = new Map(prevSnapshots.map((t) => [t.id, t]));
-      setData((prev) => {
-        const revertedSettings = applyKarmaDelta(
-          prev.settings,
-          -totalKarma,
-          { completedInc: -addedCompletions.length },
-          now,
-          true
-        );
-        syncSettings(revertedSettings);
-        return {
-          ...prev,
-          tasks: prev.tasks.map((t) => snapMap.get(t.id) ?? t),
-          completions: prev.completions.filter((c) => !addedCmpIds.has(c.id)),
-          settings: revertedSettings,
-        };
+      const latest = dataRef.current;
+      const revertedSettings = applyKarmaDelta(
+        latest.settings,
+        -totalKarma,
+        { completedInc: -addedCompletions.length },
+        now,
+        true
+      );
+      commitData({
+        ...latest,
+        tasks: latest.tasks.map((t) => snapMap.get(t.id) ?? t),
+        completions: latest.completions.filter((c) => !addedCmpIds.has(c.id)),
+        settings: revertedSettings,
       });
+      syncSettings(revertedSettings);
       prevSnapshots.forEach((t) => syncUpsert('tasks', t));
       addedCompletions.forEach((c) => syncDelete('completions', c.id));
     });
 
     pushToast(`${updatedTasks.length} tareas completadas`, 'Deshacer', undoFn);
     setSelectedTaskIds(new Set());
-  }, [pushToast, pushUndo, selectedTaskIds, syncDelete, syncSettings, syncUpsert]);
+  }, [commitData, pushToast, pushUndo, selectedTaskIds, syncDelete, syncSettings, syncUpsert]);
 
   const batchDeleteTasks = useCallback(() => {
     const ids = Array.from(selectedTaskIds);
@@ -1778,13 +1861,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateSettings = useCallback(
     (patch: Partial<UserSettings>) => {
-      setData((prev) => {
-        const next = { ...prev.settings, ...patch };
-        syncSettings(next);
-        return { ...prev, settings: next };
-      });
+      const current = dataRef.current;
+      const next = { ...current.settings, ...patch };
+      commitData({ ...current, settings: next });
+      syncSettings(next);
     },
-    [syncSettings]
+    [commitData, syncSettings]
   );
 
   const getViewPref = useCallback(
@@ -1820,41 +1902,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateProject(projId, patch);
         return;
       }
-      setData((prev) => {
-        const current = prev.settings.viewPrefs[viewKey] ?? {
-          viewLayout: viewKey === 'upcoming' ? 'calendar' : 'list',
-          sortBy: 'priority',
-          groupBy: 'default',
-          showCompleted: false,
-        };
-        const nextSettings: UserSettings = {
-          ...prev.settings,
-          viewPrefs: {
-            ...prev.settings.viewPrefs,
-            [viewKey]: { ...current, ...patch },
-          },
-        };
-        syncSettings(nextSettings);
-        return { ...prev, settings: nextSettings };
-      });
+      const currentData = dataRef.current;
+      const current = currentData.settings.viewPrefs[viewKey] ?? {
+        viewLayout: viewKey === 'upcoming' ? 'calendar' : 'list',
+        sortBy: 'priority',
+        groupBy: 'default',
+        showCompleted: false,
+      };
+      const nextSettings: UserSettings = {
+        ...currentData.settings,
+        viewPrefs: {
+          ...currentData.settings.viewPrefs,
+          [viewKey]: { ...current, ...patch },
+        },
+      };
+      commitData({ ...currentData, settings: nextSettings });
+      syncSettings(nextSettings);
     },
-    [syncSettings, updateProject]
+    [commitData, syncSettings, updateProject]
   );
 
   const replaceWorkspaceData = useCallback(
     async (nextData: WorkspaceData, syncCloud = true) => {
-      setData(nextData);
-      saveLocalWorkspace(nextData);
-      if (userRef.current?.uid) {
-        if (syncCloud) {
-          await cloudUploadFullWorkspace(userRef.current.uid, nextData, true);
-          clearLocalWorkspaceModified();
-        }
-      } else {
+      const clean = sanitizeWorkspaceImport(nextData, true);
+      const uid = userRef.current?.uid;
+      if (uid && syncCloud) {
+        await runWithPausedCloudListeners(uid, async () => {
+          await cloudUploadFullWorkspace(uid, clean, true);
+        });
+        clearLocalWorkspaceModified();
+      } else if (!uid) {
         markLocalWorkspaceModified();
       }
+      clearUndoStack();
+      commitData(clean);
+      saveLocalWorkspace(clean);
     },
-    []
+    [clearUndoStack, commitData, runWithPausedCloudListeners]
   );
 
   const resetDemoData = useCallback(() => {
@@ -1866,26 +1950,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       danger: true,
       onConfirm: () => {
         const fresh = resetLocalWorkspace();
-        setData(fresh);
+        clearUndoStack();
+        commitData(fresh);
         setSelectedTaskId(null);
         setSelectedTaskIds(new Set());
         setNav({ kind: 'today' });
-        if (userRef.current?.uid) {
-          void cloudUploadFullWorkspace(userRef.current.uid, fresh, true).catch((err: Error) => {
+        const uid = userRef.current?.uid;
+        if (uid) {
+          void runWithPausedCloudListeners(uid, async () => {
+            await cloudUploadFullWorkspace(uid, fresh, true);
+          }).catch((err: Error) => {
             setCloudError(err.message);
           });
         }
         pushToast('Datos de demostración restablecidos');
       },
     });
-  }, [pushToast, requestConfirm]);
+  }, [clearUndoStack, commitData, pushToast, requestConfirm, runWithPausedCloudListeners]);
 
   const migrateLocalToCloud = useCallback(async () => {
     const uid = userRef.current?.uid;
     if (!uid) return;
     setCloudSyncing(true);
     try {
-      await cloudUploadFullWorkspace(uid, dataRef.current, true);
+      await cloudUploadFullWorkspace(uid, dataRef.current, false);
       clearLocalWorkspaceModified();
       pushToast('Datos sincronizados con tu cuenta de Google');
     } catch (err) {
@@ -1896,11 +1984,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [pushToast]);
 
   const signOutCloud = useCallback(async () => {
-    await logoutFirebase();
-    setCloudUser(null);
+    stopCloudSubscription();
+    cloudSyncReadyRef.current = false;
+    if (driveToken) {
+      try {
+        window.google?.accounts?.oauth2?.revoke?.(driveToken, () => {});
+      } catch {
+        // Silenciar si GSI no está cargado
+      }
+      setDriveToken(null);
+    }
+    clearUndoStack();
+    setSelectedTaskId(null);
+    setSelectedTaskIds(new Set());
     setPendingCloudMerge(null);
-    pushToast('Sesión cerrada. Guardando en este dispositivo.');
-  }, [pushToast]);
+    setCloudError(null);
+    setCloudUser(null);
+    await logoutFirebase();
+    clearLocalWorkspaceStorage();
+    const freshSeed = createSeedData();
+    skipNextLocalSaveRef.current = true;
+    commitData(freshSeed);
+    await clearFirestoreLocalCache();
+    pushToast('Sesión cerrada. Se limpiaron los datos locales de este dispositivo.');
+  }, [clearUndoStack, commitData, driveToken, pushToast, stopCloudSubscription]);
 
   const value = useMemo<AppContextValue>(
     () => ({

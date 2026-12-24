@@ -1,4 +1,4 @@
-import { getApps, initializeApp } from 'firebase/app';
+import { deleteApp, getApps, initializeApp } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
@@ -9,10 +9,12 @@ import {
 } from 'firebase/auth';
 import type { Auth, User } from 'firebase/auth';
 import {
+  clearIndexedDbPersistence,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  terminate,
 } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
 import firebaseAppletConfig from '../../firebase-applet-config.json';
@@ -204,13 +206,69 @@ export function getAndroidChromeIntentUrl(rawUrl: string): string {
   }
 }
 
+const authSubscribers = new Set<(user: User | null) => void>();
+let activeAuthUnsub: (() => void) | null = null;
+
+function ensureAuthListener(): void {
+  if (activeAuthUnsub || authSubscribers.size === 0) return;
+  const { auth } = getFirebaseServices();
+  if (!auth) return;
+  activeAuthUnsub = onAuthStateChanged(auth, (user) => {
+    authSubscribers.forEach((listener) => listener(user));
+  });
+}
+
+export async function clearFirestoreLocalCache(): Promise<void> {
+  const prevState = cachedState;
+  if (activeAuthUnsub) {
+    activeAuthUnsub();
+    activeAuthUnsub = null;
+  }
+
+  if (prevState?.db) {
+    try {
+      await terminate(prevState.db);
+    } catch {
+      // Silenciar si la instancia ya fue terminada
+    }
+    try {
+      await clearIndexedDbPersistence(prevState.db);
+    } catch {
+      // Otra pestaña puede mantener abierta la base local
+    }
+  }
+
+  if (prevState?.app) {
+    try {
+      await deleteApp(prevState.app);
+    } catch {
+      // Ignorar si la app ya se eliminó
+    }
+  }
+
+  cachedState = null;
+
+  if (authSubscribers.size > 0 && isFirebaseConfigured()) {
+    getFirebaseServices();
+    ensureAuthListener();
+  }
+}
+
 export function subscribeToAuth(cb: (user: User | null) => void): () => void {
   const { auth } = getFirebaseServices();
   if (!auth) {
     cb(null);
     return () => {};
   }
-  return onAuthStateChanged(auth, cb);
+  authSubscribers.add(cb);
+  ensureAuthListener();
+  return () => {
+    authSubscribers.delete(cb);
+    if (authSubscribers.size === 0 && activeAuthUnsub) {
+      activeAuthUnsub();
+      activeAuthUnsub = null;
+    }
+  };
 }
 
 export async function loginWithGoogle(): Promise<User | null> {

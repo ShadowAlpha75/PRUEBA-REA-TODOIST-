@@ -182,9 +182,19 @@ export const DriveSyncView: React.FC = () => {
   };
 
   const handleDownloadJson = () => {
+    const exportPayload = {
+      ...data,
+      settings: {
+        ...data.settings,
+        googleDrive: {
+          ...data.settings.googleDrive,
+          clientId: undefined,
+        },
+      },
+    };
     downloadTextFile(
       `tasks-done-respaldo-${todayStr}.json`,
-      JSON.stringify(data, null, 2),
+      JSON.stringify(exportPayload, null, 2),
       'application/json'
     );
     pushToast('Respaldo JSON descargado');
@@ -194,6 +204,10 @@ export const DriveSyncView: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setStatusError('El archivo supera el límite máximo permitido de 5 MB.');
+      return;
+    }
     try {
       const text = await file.text();
       const raw = JSON.parse(text) as unknown;

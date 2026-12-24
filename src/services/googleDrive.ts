@@ -82,7 +82,9 @@ export function sanitizeExternalUrl(rawUrl: string): string | null {
 }
 
 export function getEffectiveDriveClientId(overrideId?: string): string {
-  return (overrideId?.trim() || import.meta.env.VITE_GOOGLE_DRIVE_CLIENT_ID || '').trim();
+  const envClientId = import.meta.env.VITE_GOOGLE_DRIVE_CLIENT_ID?.trim();
+  if (envClientId) return envClientId;
+  return (overrideId ?? '').trim();
 }
 
 export function requestDriveAccessToken(clientId: string): Promise<string> {

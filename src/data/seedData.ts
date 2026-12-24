@@ -237,7 +237,7 @@ export function createSeedData(now: Date = new Date()): WorkspaceData {
       recurrence: { frequency: 'weekly' as const, interval: 1, weekday: 1, label: 'cada lunes' },
       deadline: null,
       labelIds: ['lbl_enfoque'],
-      reminders: [{ id: 'rem_1', date: today, time: '09:15' }],
+      reminders: [{ id: 'rem_1', date: d(1), time: '09:15', notified: false }],
       attachments: [],
       comments: [],
       completed: false,

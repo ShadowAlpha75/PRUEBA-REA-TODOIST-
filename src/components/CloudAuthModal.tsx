@@ -89,9 +89,9 @@ export const CloudAuthModal: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!cloudModalOpen) return undefined;
+    if (!cloudModalOpen || pendingCloudMerge) return undefined;
     return pushEscapeHandler(() => setCloudModalOpen(false));
-  }, [cloudModalOpen, setCloudModalOpen, pushEscapeHandler]);
+  }, [cloudModalOpen, pendingCloudMerge, setCloudModalOpen, pushEscapeHandler]);
 
   const handleGoogle = async () => {
     try {
@@ -178,7 +178,9 @@ export const CloudAuthModal: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          onClick={() => setCloudModalOpen(false)}
+          onClick={() => {
+            if (!pendingCloudMerge) setCloudModalOpen(false);
+          }}
         >
           <motion.div
             ref={cardRef}
@@ -199,14 +201,16 @@ export const CloudAuthModal: React.FC = () => {
               >
                 <Cloud size={18} color="var(--accent)" aria-hidden="true" /> Cuenta de Google
               </h2>
-              <button
-                type="button"
-                className="icon-btn sm"
-                aria-label="Cerrar"
-                onClick={() => setCloudModalOpen(false)}
-              >
-                <X size={16} />
-              </button>
+              {!pendingCloudMerge && (
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-label="Cerrar"
+                  onClick={() => setCloudModalOpen(false)}
+                >
+                  <X size={16} />
+                </button>
+              )}
             </div>
 
             <div className="modal-body">
