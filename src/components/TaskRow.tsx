@@ -31,7 +31,7 @@ import {
 } from '../lib/dateUtils';
 import { computeNextRecurrenceDate } from '../lib/nlpParser';
 import { SPRING_GESTURE, SPRING_UI } from '../lib/physics';
-import { PRIORITY_META } from '../types/models';
+import { PRIORITY_META, getReadableAccentColor } from '../types/models';
 import type { Task } from '../types/models';
 
 const EMPTY_TASKS: Task[] = [];
@@ -55,7 +55,7 @@ const TaskRowInner: React.FC<TaskRowProps> = ({
   onPointerDragStart,
   orderedVisibleIds,
 }) => {
-  const { projectsById, labelsById, subtasksByParentId } = useWorkspaceData();
+  const { projectsById, labelsById, subtasksByParentId, resolvedTheme } = useWorkspaceData();
   const { toggleCompleteTask, deleteTask, updateTask } = useWorkspaceActions();
   const { setSelectedTaskId } = useUiModalActions();
   const { selectedTaskIds, selectionMode } = useSelectionState();
@@ -131,13 +131,27 @@ const TaskRowInner: React.FC<TaskRowProps> = ({
     }, 420);
   };
 
-  const handleRowClick = (e: React.MouseEvent) => {
-    if (e.shiftKey || selectionMode || selectedTaskIds.size > 0) {
-      e.preventDefault();
-      toggleSelectTask(task.id, e.shiftKey, orderedVisibleIds);
+  const activateRow = (shiftKey: boolean) => {
+    if (shiftKey || selectionMode || selectedTaskIds.size > 0) {
+      toggleSelectTask(task.id, shiftKey, orderedVisibleIds);
       return;
     }
     setSelectedTaskId(task.id);
+  };
+
+  const handleRowClick = (e: React.MouseEvent) => {
+    if (e.shiftKey || selectionMode || selectedTaskIds.size > 0) {
+      e.preventDefault();
+    }
+    activateRow(e.shiftKey);
+  };
+
+  const handleRowKeyDown = (e: React.KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      activateRow(e.shiftKey);
+    }
   };
 
   const cyclePriority = (e: React.MouseEvent) => {
@@ -195,7 +209,13 @@ const TaskRowInner: React.FC<TaskRowProps> = ({
           </motion.button>
         </div>
 
-        <div className="task-row-body" onClick={handleRowClick}>
+        <div
+          className="task-row-body"
+          role="button"
+          tabIndex={0}
+          onClick={handleRowClick}
+          onKeyDown={handleRowKeyDown}
+        >
           <div className="task-row-title">{task.title}</div>
           {task.description && <div className="task-row-desc">{task.description}</div>}
 
@@ -211,6 +231,7 @@ const TaskRowInner: React.FC<TaskRowProps> = ({
               <button
                 type="button"
                 className="meta-pill"
+                aria-expanded={subtasksExpanded}
                 style={{ color: 'var(--text-secondary)' }}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -234,6 +255,7 @@ const TaskRowInner: React.FC<TaskRowProps> = ({
                 <button
                   type="button"
                   className="meta-date-btn"
+                  aria-expanded={dateMenuOpen}
                   style={{ color: dateMeta.color, fontWeight: 500 }}
                   title="Cambiar fecha rápido"
                   onClick={() => setDateMenuOpen((v) => !v)}
@@ -309,7 +331,7 @@ const TaskRowInner: React.FC<TaskRowProps> = ({
               <span
                 key={lbl.id}
                 className="meta-pill"
-                style={{ color: lbl.color, fontWeight: 500 }}
+                style={{ color: getReadableAccentColor(lbl.color, resolvedTheme), fontWeight: 500 }}
               >
                 @{lbl.name}
               </span>
@@ -318,7 +340,10 @@ const TaskRowInner: React.FC<TaskRowProps> = ({
             {showProject && project && (
               <span className="meta-project">
                 <span>{project.name}</span>
-                <span className="project-dot" style={{ background: project.color }} />
+                <span
+                  className="project-dot"
+                  style={{ background: getReadableAccentColor(project.color, resolvedTheme) }}
+                />
               </span>
             )}
           </div>

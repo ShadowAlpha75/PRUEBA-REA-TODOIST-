@@ -15,6 +15,7 @@ import {
   KARMA_LEVELS,
   clampGoal,
   computeProductivityStats,
+  getKarmaLevelColor,
   getKarmaLevelInfo,
 } from '../lib/karmaEngine';
 import type { PeriodBarData } from '../lib/karmaEngine';
@@ -25,14 +26,20 @@ import {
   exportToGoogleSheetsInDrive,
   getActivityEventLabel,
 } from '../services/googleDrive';
+import { getReadableAccentColor } from '../types/models';
 import type { ActivityEvent, ActivityEventType } from '../types/models';
 
 type ReportsTab = 'productivity' | 'karma' | 'activity';
 type ActivityPreset = 'all' | 'my_completed' | 'favorites' | 'recent_added' | 'recent_completed';
 
+const REPORTS_TABS: ReportsTab[] = ['productivity', 'karma', 'activity'];
 const DAY_LABELS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
-const StackedBarChart: React.FC<{ bars: PeriodBarData[]; goal: number }> = ({ bars, goal }) => {
+const StackedBarChart: React.FC<{
+  bars: PeriodBarData[];
+  goal: number;
+  resolvedTheme: 'light' | 'dark';
+}> = ({ bars, goal, resolvedTheme }) => {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const maxVal = Math.max(goal + 1, ...bars.map((b) => b.total), 4);
   const chartHeight = 176;
@@ -72,11 +79,22 @@ const StackedBarChart: React.FC<{ bars: PeriodBarData[]; goal: number }> = ({ ba
           const x = 36 + idx * (barWidth + gap);
           let currentY = chartHeight;
           const isSelected = selectedKey === bar.key;
+          const toggleBar = () => setSelectedKey(isSelected ? null : bar.key);
           return (
             <g
               key={bar.key}
+              role="button"
+              tabIndex={0}
+              aria-label={`${bar.label}: ${bar.total} completadas`}
+              aria-pressed={isSelected}
               style={{ cursor: 'pointer' }}
-              onClick={() => setSelectedKey(isSelected ? null : bar.key)}
+              onClick={toggleBar}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  toggleBar();
+                }
+              }}
             >
               {bar.total === 0 ? (
                 <rect
@@ -99,7 +117,7 @@ const StackedBarChart: React.FC<{ bars: PeriodBarData[]; goal: number }> = ({ ba
                       width={barWidth}
                       height={Math.max(3, segH)}
                       rx={sIdx === bar.segments.length - 1 ? 5 : 0}
-                      fill={seg.color}
+                      fill={getReadableAccentColor(seg.color, resolvedTheme)}
                       opacity={selectedKey && !isSelected ? 0.55 : 1}
                     />
                   );
@@ -150,7 +168,10 @@ const StackedBarChart: React.FC<{ bars: PeriodBarData[]; goal: number }> = ({ ba
           </strong>
           {activeBar.segments.map((s) => (
             <span key={s.projectId} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <span className="project-dot" style={{ background: s.color }} />
+              <span
+                className="project-dot"
+                style={{ background: getReadableAccentColor(s.color, resolvedTheme) }}
+              />
               {s.projectName}: {s.count}
             </span>
           ))}
@@ -183,7 +204,7 @@ interface ReportsProductivityViewProps {
 export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = ({
   initialTab = 'productivity',
 }) => {
-  const { data, updateSettings, driveToken, pushToast } = useApp();
+  const { data, updateSettings, driveToken, pushToast, resolvedTheme } = useApp();
   const [tab, setTab] = useState<ReportsTab>(initialTab);
   const [periodView, setPeriodView] = useState<'daily' | 'weekly'>('daily');
   const [selectedKarmaDate, setSelectedKarmaDate] = useState<string | null>(null);
@@ -285,52 +306,66 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
     }));
     const poly = coords.map((c) => `${c.x},${c.y}`).join(' ');
     const activePt = pts.find((p) => p.date === selectedKarmaDate) ?? null;
+    const karmaColor = getKarmaLevelColor(karmaInfo.current, resolvedTheme);
 
     return (
       <div className="chart-fluid">
         <svg viewBox={`0 0 ${w} ${h + 14}`} role="img" aria-label="Tendencia de puntos Karma">
           <polyline
             fill="none"
-            stroke={karmaInfo.current.color}
+            stroke={karmaColor}
             strokeWidth="2.5"
             strokeLinejoin="round"
             points={poly}
           />
-          {coords.map((c) => (
-            <g
-              key={c.p.date}
-              style={{ cursor: 'pointer' }}
-              onClick={() =>
-                setSelectedKarmaDate(selectedKarmaDate === c.p.date ? null : c.p.date)
-              }
-            >
-              <circle
-                cx={c.x}
-                cy={c.y}
-                r={selectedKarmaDate === c.p.date ? 6.5 : 4.5}
-                fill={karmaInfo.current.color}
-              />
-              <text
-                x={c.x}
-                y={c.y - 11}
-                textAnchor="middle"
-                fontSize="12"
-                fontWeight="600"
-                fill="var(--text-secondary)"
+          {coords.map((c) => {
+            const isSelected = selectedKarmaDate === c.p.date;
+            const togglePoint = () =>
+              setSelectedKarmaDate(isSelected ? null : c.p.date);
+            return (
+              <g
+                key={c.p.date}
+                role="button"
+                tabIndex={0}
+                aria-label={`${c.p.date}: ${c.p.points} puntos Karma, ${c.p.completed} completadas`}
+                aria-pressed={isSelected}
+                style={{ cursor: 'pointer' }}
+                onClick={togglePoint}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePoint();
+                  }
+                }}
               >
-                {c.p.points}
-              </text>
-              <text
-                x={c.x}
-                y={h + 4}
-                textAnchor="middle"
-                fontSize="12"
-                fill="var(--text-tertiary)"
-              >
-                {c.p.date.slice(5)}
-              </text>
-            </g>
-          ))}
+                <circle
+                  cx={c.x}
+                  cy={c.y}
+                  r={isSelected ? 6.5 : 4.5}
+                  fill={karmaColor}
+                />
+                <text
+                  x={c.x}
+                  y={c.y - 11}
+                  textAnchor="middle"
+                  fontSize="12"
+                  fontWeight="600"
+                  fill="var(--text-secondary)"
+                >
+                  {c.p.points}
+                </text>
+                <text
+                  x={c.x}
+                  y={h + 4}
+                  textAnchor="middle"
+                  fontSize="12"
+                  fill="var(--text-tertiary)"
+                >
+                  {c.p.date.slice(5)}
+                </text>
+              </g>
+            );
+          })}
         </svg>
         {activePt && (
           <div style={{ marginTop: 6, fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
@@ -354,29 +389,57 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
         </div>
       </div>
 
-      <div className="tabs-bar" role="tablist">
+      <div
+        className="tabs-bar"
+        role="tablist"
+        aria-label="Secciones de reportes"
+        onKeyDown={(e) => {
+          const idx = REPORTS_TABS.indexOf(tab);
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % REPORTS_TABS.length;
+          else if (e.key === 'ArrowLeft')
+            nextIdx = (idx - 1 + REPORTS_TABS.length) % REPORTS_TABS.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = REPORTS_TABS.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            const nextTab = REPORTS_TABS[nextIdx];
+            setTab(nextTab);
+            document.getElementById(`rep-tab-${nextTab}`)?.focus();
+          }
+        }}
+      >
         <button
+          id="rep-tab-productivity"
           type="button"
           role="tab"
           aria-selected={tab === 'productivity'}
+          aria-controls="rep-panel-productivity"
+          tabIndex={tab === 'productivity' ? 0 : -1}
           className={`tab-btn ${tab === 'productivity' ? 'active' : ''}`}
           onClick={() => setTab('productivity')}
         >
           <BarChart3 size={15} aria-hidden="true" /> Productividad
         </button>
         <button
+          id="rep-tab-karma"
           type="button"
           role="tab"
           aria-selected={tab === 'karma'}
+          aria-controls="rep-panel-karma"
+          tabIndex={tab === 'karma' ? 0 : -1}
           className={`tab-btn ${tab === 'karma' ? 'active' : ''}`}
           onClick={() => setTab('karma')}
         >
           <Award size={15} aria-hidden="true" /> Karma ({data.settings.karmaPoints})
         </button>
         <button
+          id="rep-tab-activity"
           type="button"
           role="tab"
           aria-selected={tab === 'activity'}
+          aria-controls="rep-panel-activity"
+          tabIndex={tab === 'activity' ? 0 : -1}
           className={`tab-btn ${tab === 'activity' ? 'active' : ''}`}
           onClick={() => setTab('activity')}
         >
@@ -385,7 +448,11 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
       </div>
 
       {tab === 'productivity' && (
-        <div>
+        <div
+          id="rep-panel-productivity"
+          role="tabpanel"
+          aria-labelledby="rep-tab-productivity"
+        >
           <div className="stats-row">
             <div className="stat-box">
               <div className="stat-label">Completadas hoy</div>
@@ -450,6 +517,7 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
               <div className="segmented">
                 <button
                   type="button"
+                  aria-pressed={periodView === 'daily'}
                   className={periodView === 'daily' ? 'active' : ''}
                   onClick={() => setPeriodView('daily')}
                 >
@@ -457,6 +525,7 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
                 </button>
                 <button
                   type="button"
+                  aria-pressed={periodView === 'weekly'}
                   className={periodView === 'weekly' ? 'active' : ''}
                   onClick={() => setPeriodView('weekly')}
                 >
@@ -468,6 +537,7 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
             <StackedBarChart
               bars={periodView === 'daily' ? stats.last7Days : stats.last4Weeks}
               goal={periodView === 'daily' ? stats.dailyGoal : stats.weeklyGoal}
+              resolvedTheme={resolvedTheme}
             />
 
             <div
@@ -493,7 +563,10 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
                       color: 'var(--text-secondary)',
                     }}
                   >
-                    <span className="project-dot" style={{ background: p.color }} />
+                    <span
+                      className="project-dot"
+                      style={{ background: getReadableAccentColor(p.color, resolvedTheme) }}
+                    />
                     {p.name}
                   </span>
                 ))}
@@ -504,6 +577,9 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
 
       {tab === 'karma' && (
         <div
+          id="rep-panel-karma"
+          role="tabpanel"
+          aria-labelledby="rep-tab-karma"
           style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
@@ -519,7 +595,13 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
                 marginBottom: 12,
               }}
             >
-              <h2 style={{ margin: 0, fontSize: 'var(--text-title)', color: karmaInfo.current.color }}>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 'var(--text-title)',
+                  color: getKarmaLevelColor(karmaInfo.current, resolvedTheme),
+                }}
+              >
                 {karmaInfo.current.level}
               </h2>
               <div style={{ textAlign: 'right' }}>
@@ -534,7 +616,7 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
               <div
                 className="progress-fill"
                 style={{
-                  background: karmaInfo.current.color,
+                  background: getKarmaLevelColor(karmaInfo.current, resolvedTheme),
                   transform: `scaleX(${karmaInfo.progressPercent / 100})`,
                 }}
               />
@@ -694,7 +776,14 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
                         : 'var(--bg-surface-muted)',
                   }}
                 >
-                  <span style={{ color: lv.color, fontWeight: 600 }}>{lv.level}</span>
+                  <span
+                    style={{
+                      color: getKarmaLevelColor(lv, resolvedTheme),
+                      fontWeight: 600,
+                    }}
+                  >
+                    {lv.level}
+                  </span>
                   <span className="tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
                     {lv.minPoints}+
                   </span>
@@ -706,7 +795,12 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
       )}
 
       {tab === 'activity' && (
-        <div className="panel-card">
+        <div
+          id="rep-panel-activity"
+          role="tabpanel"
+          aria-labelledby="rep-tab-activity"
+          className="panel-card"
+        >
           <div
             style={{
               display: 'flex',

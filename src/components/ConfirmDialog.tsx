@@ -70,7 +70,12 @@ export const ConfirmDialog: React.FC = () => {
               </p>
             </div>
             <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>
-              <button type="button" className="btn btn-ghost" onClick={closeConfirmDialog}>
+              <button
+                type="button"
+                data-autofocus={confirmDialog.danger ? '' : undefined}
+                className="btn btn-ghost"
+                onClick={closeConfirmDialog}
+              >
                 {confirmDialog.cancelLabel ?? 'Cancelar'}
               </button>
               {confirmDialog.secondaryLabel && confirmDialog.onSecondary && (
@@ -88,7 +93,7 @@ export const ConfirmDialog: React.FC = () => {
               )}
               <button
                 type="button"
-                data-autofocus
+                data-autofocus={!confirmDialog.danger ? '' : undefined}
                 className={`btn ${confirmDialog.danger ? 'btn-danger' : 'btn-primary'}`}
                 onClick={() => {
                   const fn = confirmDialog.onConfirm;

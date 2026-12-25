@@ -12,6 +12,7 @@ import {
 import { useToastActions } from '../context/ToastContext';
 import { useUiModalActions } from '../context/UiModalContext';
 import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useTodayStr } from '../hooks/useTodayStr';
 import {
   addDays,
@@ -166,11 +167,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const suppressClickRef = useRef(false);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const timeWrapRef = useRef<HTMLDivElement>(null);
+  const bottomSheetRef = useRef<HTMLDivElement>(null);
+  const monthModalRef = useRef<HTMLDivElement>(null);
 
   // Física del Bottom Sheet móvil
   const [sheetY, setSheetY] = useState(0);
   const sheetDragStartRef = useRef<number | null>(null);
   const sheetVelRef = useRef(new VelocityTracker());
+
+  useFocusTrap(bottomSheetRef, isMobile && mobileSheetOpen);
+  useFocusTrap(monthModalRef, Boolean(monthExpandedDate));
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 860);
@@ -482,6 +488,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div
               key={t.id}
               className="plan-card"
+              role="button"
+              tabIndex={0}
               onPointerDown={(e) => {
                 if (!isMobile) startCalDrag(e, t);
               }}
@@ -489,6 +497,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 if (suppressClickRef.current) return;
                 setSelectedTaskId(t.id);
                 setMobileSheetOpen(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSelectedTaskId(t.id);
+                  setMobileSheetOpen(false);
+                }
               }}
               style={{ borderLeft: `3px solid ${PRIORITY_META[t.priority].color}` }}
             >
@@ -544,6 +560,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div
               key={t.id}
               className="plan-card"
+              role="button"
+              tabIndex={0}
               onPointerDown={(e) => {
                 if (!isMobile) startCalDrag(e, t);
               }}
@@ -551,6 +569,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 if (suppressClickRef.current) return;
                 setSelectedTaskId(t.id);
                 setMobileSheetOpen(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSelectedTaskId(t.id);
+                  setMobileSheetOpen(false);
+                }
               }}
               style={{ borderLeft: `3px solid ${PRIORITY_META[t.priority].color}` }}
             >
@@ -635,29 +661,58 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div className="segmented" role="tablist" aria-label="Modo de calendario">
+            <div
+              className="segmented"
+              role="tablist"
+              aria-label="Modo de calendario"
+              onKeyDown={(e) => {
+                const modes: CalendarMode[] = ['day', 'week', 'month'];
+                const idx = modes.indexOf(mode);
+                let nextIdx = -1;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % modes.length;
+                else if (e.key === 'ArrowLeft')
+                  nextIdx = (idx - 1 + modes.length) % modes.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = modes.length - 1;
+                if (nextIdx >= 0) {
+                  e.preventDefault();
+                  const nextMode = modes[nextIdx];
+                  setMode(nextMode);
+                  document.getElementById(`cal-tab-${nextMode}`)?.focus();
+                }
+              }}
+            >
               <button
+                id="cal-tab-day"
                 type="button"
                 role="tab"
                 aria-selected={mode === 'day'}
+                aria-controls="cal-panel"
+                tabIndex={mode === 'day' ? 0 : -1}
                 className={mode === 'day' ? 'active' : ''}
                 onClick={() => setMode('day')}
               >
                 Día
               </button>
               <button
+                id="cal-tab-week"
                 type="button"
                 role="tab"
                 aria-selected={mode === 'week'}
+                aria-controls="cal-panel"
+                tabIndex={mode === 'week' ? 0 : -1}
                 className={mode === 'week' ? 'active' : ''}
                 onClick={() => setMode('week')}
               >
                 Semana
               </button>
               <button
+                id="cal-tab-month"
                 type="button"
                 role="tab"
                 aria-selected={mode === 'month'}
+                aria-controls="cal-panel"
+                tabIndex={mode === 'month' ? 0 : -1}
                 className={mode === 'month' ? 'active' : ''}
                 onClick={() => setMode('month')}
               >
@@ -667,6 +722,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
+              aria-expanded={isMobile ? mobileSheetOpen : planOpen}
               onClick={() => {
                 if (isMobile) setMobileSheetOpen(true);
                 else setPlanOpen((v) => !v);
@@ -677,6 +733,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </div>
         </div>
 
+        <div
+          id="cal-panel"
+          role="tabpanel"
+          aria-labelledby={`cal-tab-${mode}`}
+          style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+        >
         {mode !== 'month' ? (
           <div className="calendar-time-wrap" ref={timeWrapRef}>
             <div className="calendar-days-header" style={{ gridTemplateColumns: gridTemplateCols }}>
@@ -714,10 +776,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       <div
                         key={t.id}
                         className="allday-pill"
+                        role="button"
+                        tabIndex={0}
                         onPointerDown={(e) => startCalDrag(e, t)}
                         onClick={() => {
                           if (suppressClickRef.current) return;
                           setSelectedTaskId(t.id);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedTaskId(t.id);
+                          }
                         }}
                         style={{
                           borderLeftWidth: 3,
@@ -762,10 +832,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     {HOURS.map((h) => {
                       const timeStr = minutesToTime(h * 60);
                       const slotKey = `slot:|${dStr}|${timeStr}`;
+                      const slotLabel = `Crear tarea el ${dStr} a las ${timeStr}`;
                       return (
                         <div
                           key={h}
                           data-cal-drop={slotKey}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={slotLabel}
                           className={`calendar-hour-slot ${
                             dragState?.active && dragState.targetSlot === slotKey
                               ? 'drop-target-active'
@@ -781,7 +855,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               projectId: projectIdDefault,
                             });
                           }}
-                          title={`Crear tarea el ${dStr} a las ${timeStr}`}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openQuickAdd({
+                                dueDate: dStr,
+                                dueTime: timeStr,
+                                durationMinutes: 60,
+                                projectId: projectIdDefault,
+                              });
+                            }
+                          }}
+                          title={slotLabel}
                         />
                       );
                     })}
@@ -801,11 +886,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         <div
                           key={ev.task.id}
                           className="cal-event-block"
+                          role="button"
+                          tabIndex={0}
                           onPointerDown={(e) => startCalDrag(e, ev.task)}
                           onClick={(e) => {
                             e.stopPropagation();
                             if (suppressClickRef.current) return;
                             setSelectedTaskId(ev.task.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSelectedTaskId(ev.task.id);
+                            }
                           }}
                           style={{
                             top: ev.top + 1,
@@ -819,17 +914,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           <div className="cal-event-row">
                             <button
                               type="button"
-                              className={`task-checkbox p${ev.task.priority} ${
-                                ev.task.completed ? 'checked' : ''
-                              }`}
-                              style={{ width: 15, height: 15, marginTop: 0, flexShrink: 0 }}
+                              className="cal-task-check-hit"
                               aria-label={ev.task.completed ? 'Marcar pendiente' : `Completar ${ev.task.title}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 toggleCompleteTask(ev.task.id);
                               }}
                             >
-                              <Check size={10} strokeWidth={3} className="check-icon" />
+                              <span
+                                className={`task-checkbox p${ev.task.priority} ${
+                                  ev.task.completed ? 'checked' : ''
+                                }`}
+                                style={{ width: 15, height: 15, marginTop: 0, flexShrink: 0 }}
+                              >
+                                <Check size={10} strokeWidth={3} className="check-icon" />
+                              </span>
                             </button>
                             <div
                               className="cal-event-title"
@@ -888,7 +987,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       <button
                         type="button"
                         className="icon-btn sm"
-                        style={{ width: 22, height: 22, opacity: 0.7 }}
+                        style={{ width: 24, height: 24, minWidth: 24, minHeight: 24, opacity: 0.7 }}
                         aria-label={`Añadir tarea el ${dStr}`}
                         onClick={() => openQuickAdd({ dueDate: dStr, projectId: projectIdDefault })}
                       >
@@ -899,10 +998,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       <div
                         key={t.id}
                         className="allday-pill"
+                        role="button"
+                        tabIndex={0}
                         onPointerDown={(e) => startCalDrag(e, t)}
                         onClick={() => {
                           if (suppressClickRef.current) return;
                           setSelectedTaskId(t.id);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedTaskId(t.id);
+                          }
                         }}
                         style={{
                           borderLeftWidth: 3,
@@ -935,6 +1042,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Panel lateral Planificar (escritorio) */}
@@ -963,6 +1071,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               onClick={() => setMobileSheetOpen(false)}
             />
             <motion.div
+              ref={bottomSheetRef}
               className="bottom-sheet"
               role="dialog"
               aria-modal="true"
@@ -1009,9 +1118,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             onClick={() => setMonthExpandedDate(null)}
           >
             <motion.div
+              ref={monthModalRef}
               className="modal-card sm"
               role="dialog"
               aria-modal="true"
+              aria-labelledby="month-expanded-title"
               initial={{ opacity: 0, scale: 0.96, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 6 }}
@@ -1019,7 +1130,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               onClick={(e) => e.stopPropagation()}
             >
               <div className="modal-header">
-                <h2 className="modal-title">{formatLongDateES(monthExpandedDate)}</h2>
+                <h2 id="month-expanded-title" className="modal-title">
+                  {formatLongDateES(monthExpandedDate)}
+                </h2>
                 <button
                   type="button"
                   className="icon-btn sm"

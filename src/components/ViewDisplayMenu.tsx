@@ -84,6 +84,7 @@ export const ViewDisplayMenu: React.FC<ViewDisplayMenuProps> = ({
                   key={l.id}
                   type="button"
                   id={`layout-btn-${l.id}`}
+                  aria-pressed={pref.viewLayout === l.id}
                   onClick={() => onChange({ viewLayout: l.id })}
                   style={{
                     display: 'flex',

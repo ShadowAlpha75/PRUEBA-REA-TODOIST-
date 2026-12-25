@@ -37,6 +37,7 @@ import { useTodayStr } from '../hooks/useTodayStr';
 import { toLocalDateFromIso } from '../lib/dateUtils';
 import { getUpcomingTasks } from '../lib/projectUtils';
 import { SPRING_UI } from '../lib/physics';
+import { getReadableAccentColor } from '../types/models';
 import type { Project } from '../types/models';
 
 interface SidebarProps {
@@ -88,6 +89,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
   const menuRef = useRef<HTMLDivElement>(null);
   const mobileAsideRef = useRef<HTMLElement>(null);
+  const desktopAsideRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const el = desktopAsideRef.current;
+    if (!el) return;
+    if (collapsed) {
+      el.setAttribute('inert', '');
+      (el as HTMLElement & { inert?: boolean }).inert = true;
+    } else {
+      el.removeAttribute('inert');
+      (el as HTMLElement & { inert?: boolean }).inert = false;
+    }
+  }, [collapsed, isMobile]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -207,6 +221,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               className="icon-btn sm"
               style={{ width: 24, height: 28, flexShrink: 0 }}
+              aria-expanded={isExpanded}
               onClick={() => toggleParent(project.id)}
               aria-label={isExpanded ? 'Contraer subproyectos' : 'Expandir subproyectos'}
             >
@@ -219,11 +234,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             className="nav-item"
+            aria-current={isActive ? 'page' : undefined}
             style={{ paddingLeft: hasChildren ? 4 : 6, flex: 1 }}
             onClick={() => navigate({ kind: 'project', projectId: project.id })}
           >
             <span className="nav-item-left">
-              <Hash size={15} color={project.color} style={{ flexShrink: 0 }} aria-hidden="true" />
+              <Hash
+                size={15}
+                color={getReadableAccentColor(project.color, resolvedTheme)}
+                style={{ flexShrink: 0 }}
+                aria-hidden="true"
+              />
               <span className="nav-item-label">{project.name}</span>
             </span>
             {count > 0 && <span className="nav-count">{count}</span>}
@@ -470,6 +491,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           id="nav-inbox"
           className={`nav-item ${nav.kind === 'inbox' ? 'active' : ''}`}
+          aria-current={nav.kind === 'inbox' ? 'page' : undefined}
           onClick={() => navigate({ kind: 'inbox' })}
         >
           <span className="nav-item-left">
@@ -487,6 +509,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           id="nav-today"
           className={`nav-item ${nav.kind === 'today' ? 'active' : ''}`}
+          aria-current={nav.kind === 'today' ? 'page' : undefined}
           onClick={() => navigate({ kind: 'today' })}
         >
           <span className="nav-item-left">
@@ -504,6 +527,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           id="nav-upcoming"
           className={`nav-item ${nav.kind === 'upcoming' ? 'active' : ''}`}
+          aria-current={nav.kind === 'upcoming' ? 'page' : undefined}
           onClick={() => navigate({ kind: 'upcoming' })}
         >
           <span className="nav-item-left">
@@ -521,6 +545,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           id="nav-filters"
           className={`nav-item ${nav.kind === 'filters-hub' ? 'active' : ''}`}
+          aria-current={nav.kind === 'filters-hub' ? 'page' : undefined}
           onClick={() => navigate({ kind: 'filters-hub' })}
         >
           <span className="nav-item-left">
@@ -537,6 +562,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           id="nav-reports"
           className={`nav-item ${nav.kind === 'reports' ? 'active' : ''}`}
+          aria-current={nav.kind === 'reports' ? 'page' : undefined}
           onClick={() => navigate({ kind: 'reports', tab: 'productivity' })}
         >
           <span className="nav-item-left">
@@ -553,6 +579,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           id="nav-drive"
           className={`nav-item ${nav.kind === 'drive' ? 'active' : ''}`}
+          aria-current={nav.kind === 'drive' ? 'page' : undefined}
           onClick={() => navigate({ kind: 'drive' })}
         >
           <span className="nav-item-left">
@@ -578,13 +605,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={f.id}
                 type="button"
+                aria-current={nav.kind === 'filter' && nav.filterId === f.id ? 'page' : undefined}
                 className={`nav-item ${
                   nav.kind === 'filter' && nav.filterId === f.id ? 'active' : ''
                 }`}
                 onClick={() => navigate({ kind: 'filter', filterId: f.id })}
               >
                 <span className="nav-item-left">
-                  <Filter size={14} color={f.color} aria-hidden="true" />
+                  <Filter
+                    size={14}
+                    color={getReadableAccentColor(f.color, resolvedTheme)}
+                    aria-hidden="true"
+                  />
                   <span className="nav-item-label">{f.name}</span>
                 </span>
               </button>
@@ -593,13 +625,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={l.id}
                 type="button"
+                aria-current={nav.kind === 'label' && nav.labelId === l.id ? 'page' : undefined}
                 className={`nav-item ${
                   nav.kind === 'label' && nav.labelId === l.id ? 'active' : ''
                 }`}
                 onClick={() => navigate({ kind: 'label', labelId: l.id })}
               >
                 <span className="nav-item-left">
-                  <Tag size={14} color={l.color} aria-hidden="true" />
+                  <Tag
+                    size={14}
+                    color={getReadableAccentColor(l.color, resolvedTheme)}
+                    aria-hidden="true"
+                  />
                   <span className="nav-item-label">@{l.name}</span>
                 </span>
               </button>
@@ -608,13 +645,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={p.id}
                 type="button"
+                aria-current={nav.kind === 'project' && nav.projectId === p.id ? 'page' : undefined}
                 className={`nav-item ${
                   nav.kind === 'project' && nav.projectId === p.id ? 'active' : ''
                 }`}
                 onClick={() => navigate({ kind: 'project', projectId: p.id })}
               >
                 <span className="nav-item-left">
-                  <Hash size={14} color={p.color} aria-hidden="true" />
+                  <Hash
+                    size={14}
+                    color={getReadableAccentColor(p.color, resolvedTheme)}
+                    aria-hidden="true"
+                  />
                   <span className="nav-item-label">{p.name}</span>
                 </span>
                 {(counts.byProject.get(p.id) ?? 0) > 0 && (
@@ -628,6 +670,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="sidebar-section-header">
           <button
             type="button"
+            aria-expanded={projectsExpanded}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -700,7 +743,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     style={{ paddingLeft: 10, paddingRight: 6, gap: 4 }}
                   >
                     <span className="nav-item-left" style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-sm)' }}>
-                      <Hash size={14} color={p.color} style={{ flexShrink: 0 }} aria-hidden="true" />
+                      <Hash
+                        size={14}
+                        color={getReadableAccentColor(p.color, resolvedTheme)}
+                        style={{ flexShrink: 0 }}
+                        aria-hidden="true"
+                      />
                       <span className="nav-item-label" style={{ opacity: 0.85 }}>{p.name}</span>
                     </span>
                     <button
@@ -829,6 +877,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </AnimatePresence>
       ) : (
         <aside
+          ref={desktopAsideRef}
           className={`sidebar desktop-sidebar ${collapsed ? 'collapsed' : ''}`}
           aria-label="Navegación principal"
         >

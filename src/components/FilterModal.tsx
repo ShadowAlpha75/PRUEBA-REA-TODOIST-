@@ -150,6 +150,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                 <div style={{ display: 'flex', width: '100%', gap: 6 }}>
                   <input
                     className="input"
+                    aria-label="Describe el filtro en español"
                     value={assistPrompt}
                     onChange={(e) => setAssistPrompt(e.target.value)}
                     onKeyDown={(e) => {
@@ -193,7 +194,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                   required
                 />
                 {validation && !validation.valid && (
-                  <span className="form-error">{validation.error}</span>
+                  <span role="alert" className="form-error">{validation.error}</span>
                 )}
                 {validation?.valid && (
                   <span style={{ fontSize: 'var(--text-sm)', color: 'var(--success)' }}>

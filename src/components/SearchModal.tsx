@@ -18,7 +18,7 @@ import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceConte
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { stripAccents } from '../lib/nlpParser';
 import { SPRING_UI } from '../lib/physics';
-import { PRIORITY_META } from '../types/models';
+import { PRIORITY_META, getReadableAccentColor } from '../types/models';
 
 interface FlatSearchItem {
   key: string;
@@ -340,7 +340,11 @@ export const SearchModal: React.FC = () => {
                         }}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                          <Hash size={15} color={p.color} aria-hidden="true" />
+                          <Hash
+                            size={15}
+                            color={getReadableAccentColor(p.color, resolvedTheme)}
+                            aria-hidden="true"
+                          />
                           <span>{p.name}</span>
                         </span>
                       </button>
@@ -375,7 +379,11 @@ export const SearchModal: React.FC = () => {
                         }}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                          <Filter size={14} color={f.color} aria-hidden="true" />
+                          <Filter
+                            size={14}
+                            color={getReadableAccentColor(f.color, resolvedTheme)}
+                            aria-hidden="true"
+                          />
                           <span>{f.name}</span>
                         </span>
                       </button>
@@ -410,7 +418,11 @@ export const SearchModal: React.FC = () => {
                         }}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                          <Tag size={14} color={l.color} aria-hidden="true" />
+                          <Tag
+                            size={14}
+                            color={getReadableAccentColor(l.color, resolvedTheme)}
+                            aria-hidden="true"
+                          />
                           <span>@{l.name}</span>
                         </span>
                       </button>

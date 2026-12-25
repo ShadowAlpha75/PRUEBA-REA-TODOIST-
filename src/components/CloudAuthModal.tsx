@@ -240,7 +240,7 @@ export const CloudAuthModal: React.FC = () => {
 
             <div className="modal-body">
               {visibleError && (
-                <div className="alert-banner danger" style={{ marginBottom: 12 }}>
+                <div role="alert" className="alert-banner danger" style={{ marginBottom: 12 }}>
                   <div>
                     <div>{visibleError}</div>
                     {errorCode && (
@@ -310,7 +310,7 @@ export const CloudAuthModal: React.FC = () => {
                         borderRadius: '50%',
                         overflow: 'hidden',
                         background: 'var(--accent)',
-                        color: '#ffffff',
+                        color: 'var(--text-inverse)',
                         display: 'grid',
                         placeItems: 'center',
                         fontWeight: 700,

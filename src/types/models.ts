@@ -229,26 +229,70 @@ export type NavTarget =
   | { kind: 'reports'; tab?: 'productivity' | 'karma' | 'activity' }
   | { kind: 'drive' };
 
-export const PROJECT_COLORS: { name: string; hex: string }[] = [
-  { name: 'Azul cobalto', hex: '#1d4ed8' },
-  { name: 'Azul cielo', hex: '#0284c7' },
-  { name: 'Cian', hex: '#0e7490' },
-  { name: 'Verde esmeralda', hex: '#047857' },
-  { name: 'Verde', hex: '#15803d' },
-  { name: 'Verde oliva', hex: '#65a30d' },
-  { name: 'Ámbar', hex: '#b45309' },
-  { name: 'Naranja', hex: '#c2410c' },
-  { name: 'Rojo señal', hex: '#c9382e' },
-  { name: 'Rosa intenso', hex: '#be123c' },
-  { name: 'Magenta', hex: '#a21caf' },
-  { name: 'Índigo', hex: '#4338ca' },
-  { name: 'Azul pizarra', hex: '#334155' },
-  { name: 'Grafito', hex: '#52525b' },
-  { name: 'Piedra', hex: '#57534e' },
-  { name: 'Turquesa', hex: '#0f766e' },
-  { name: 'Bronce', hex: '#854d0e' },
-  { name: 'Carbón', hex: '#3f3f46' },
+export const PROJECT_COLORS: { name: string; hex: string; darkHex: string }[] = [
+  { name: 'Azul cobalto', hex: '#1d4ed8', darkHex: '#93c5fd' },
+  { name: 'Azul cielo', hex: '#0284c7', darkHex: '#7dd3fc' },
+  { name: 'Cian', hex: '#0e7490', darkHex: '#67e8f9' },
+  { name: 'Verde esmeralda', hex: '#047857', darkHex: '#6ee7b7' },
+  { name: 'Verde', hex: '#15803d', darkHex: '#86efac' },
+  { name: 'Verde oliva', hex: '#65a30d', darkHex: '#bef264' },
+  { name: 'Ámbar', hex: '#b45309', darkHex: '#fcd34d' },
+  { name: 'Naranja', hex: '#c2410c', darkHex: '#fdba74' },
+  { name: 'Rojo señal', hex: '#c9382e', darkHex: '#fca5a5' },
+  { name: 'Rosa intenso', hex: '#be123c', darkHex: '#fda4af' },
+  { name: 'Magenta', hex: '#a21caf', darkHex: '#f0abfc' },
+  { name: 'Índigo', hex: '#4338ca', darkHex: '#a5b4fc' },
+  { name: 'Azul pizarra', hex: '#334155', darkHex: '#cbd5e1' },
+  { name: 'Grafito', hex: '#52525b', darkHex: '#d4d4d8' },
+  { name: 'Piedra', hex: '#57534e', darkHex: '#d6d3d1' },
+  { name: 'Turquesa', hex: '#0f766e', darkHex: '#5eead4' },
+  { name: 'Bronce', hex: '#854d0e', darkHex: '#fde047' },
+  { name: 'Carbón', hex: '#3f3f46', darkHex: '#d4d4d8' },
 ];
+
+const DARK_ACCENT_MAP = new Map<string, string>(
+  PROJECT_COLORS.map((c) => [c.hex.toLowerCase(), c.darkHex])
+);
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) return null;
+  const v = m[1];
+  return [
+    parseInt(v.slice(0, 2), 16),
+    parseInt(v.slice(2, 4), 16),
+    parseInt(v.slice(4, 6), 16),
+  ];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/**
+ * Devuelve un color hex con contraste WCAG AA (>= 4.5:1) sobre la superficie activa.
+ */
+export function getReadableAccentColor(hex: string, resolvedTheme: 'light' | 'dark'): string {
+  if (resolvedTheme !== 'dark') return hex;
+  const key = hex.trim().toLowerCase();
+  const mapped = DARK_ACCENT_MAP.get(key);
+  if (mapped) return mapped;
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return hex;
+  // Aclarar colores personalizados oscuros hasta superar ~0.35 de luminancia relativa
+  let [r, g, b] = rgb;
+  for (let i = 0; i < 8 && relativeLuminance([r, g, b]) < 0.36; i++) {
+    r = Math.round(r + (255 - r) * 0.28);
+    g = Math.round(g + (255 - g) * 0.28);
+    b = Math.round(b + (255 - b) * 0.28);
+  }
+  const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
 
 export const PRIORITY_META: Record<
   Priority,

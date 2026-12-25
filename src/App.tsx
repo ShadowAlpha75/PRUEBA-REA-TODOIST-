@@ -26,6 +26,7 @@ import { formatLongDateES, toLocalDateFromIso } from './lib/dateUtils';
 import { evaluateFilterQuery } from './lib/filterEngine';
 import { getUpcomingTasks } from './lib/projectUtils';
 import { sortTasks } from './lib/taskUtils';
+import { getReadableAccentColor } from './types/models';
 import type { CustomFilter, Priority, Project, ViewPreference } from './types/models';
 import { Sidebar } from './components/Sidebar';
 import { ListView } from './components/ListView';
@@ -72,7 +73,7 @@ const LazyFallback: React.FC = () => (
 );
 
 const WorkspaceShell: React.FC = () => {
-  const { data, activeProjectIds } = useWorkspaceData();
+  const { data, activeProjectIds, resolvedTheme } = useWorkspaceData();
   const {
     getViewPref,
     updateViewPref,
@@ -84,9 +85,19 @@ const WorkspaceShell: React.FC = () => {
     updateTask,
     deleteTask,
   } = useWorkspaceActions();
-  const { nav, selectedTaskId } = useUiModalState();
+  const {
+    nav,
+    selectedTaskId,
+    quickAddOpen,
+    searchOpen,
+    cloudModalOpen,
+    settingsModalOpen,
+    installModalOpen,
+    confirmDialog,
+  } = useUiModalState();
   const {
     setNav,
+    setSelectedTaskId,
     openQuickAdd,
     setSearchOpen,
     setCloudModalOpen,
@@ -115,6 +126,17 @@ const WorkspaceShell: React.FC = () => {
   }>({ open: false });
 
   const [editingFilterModal, setEditingFilterModal] = useState<CustomFilter | null>(null);
+
+  const anyModalOpen =
+    quickAddOpen ||
+    searchOpen ||
+    cloudModalOpen ||
+    settingsModalOpen ||
+    installModalOpen ||
+    Boolean(confirmDialog) ||
+    projectModalState.open ||
+    Boolean(editingFilterModal) ||
+    Boolean(selectedTaskId);
 
   const todayStr = useTodayStr();
 
@@ -200,6 +222,17 @@ const WorkspaceShell: React.FC = () => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [nav]);
 
+  // Desplazar la fila enfocada al navegar con j / k
+  useEffect(() => {
+    if (!focusedTaskId) return;
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(focusedTaskId)
+        : focusedTaskId;
+    const el = document.querySelector<HTMLElement>(`[data-task-id="${escaped}"]`);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [focusedTaskId]);
+
   // Atajos globales y capa superior de Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -217,7 +250,7 @@ const WorkspaceShell: React.FC = () => {
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !inInput) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !inInput && !anyModalOpen) {
         e.preventDefault();
         undoLastAction();
         return;
@@ -230,7 +263,7 @@ const WorkspaceShell: React.FC = () => {
         return;
       }
 
-      if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (inInput || anyModalOpen || e.metaKey || e.ctrlKey || e.altKey) return;
 
       const key = e.key.toLowerCase();
       if (key === 'q') {
@@ -245,7 +278,7 @@ const WorkspaceShell: React.FC = () => {
         return;
       }
 
-      if (!isTaskListView || navigableTaskIds.length === 0) return;
+      if (!isTaskListView || pref.viewLayout !== 'list' || navigableTaskIds.length === 0) return;
 
       if (key === 'j') {
         e.preventDefault();
@@ -259,6 +292,10 @@ const WorkspaceShell: React.FC = () => {
           const idx = prev ? navigableTaskIds.indexOf(prev) : 0;
           return navigableTaskIds[(idx - 1 + navigableTaskIds.length) % navigableTaskIds.length];
         });
+      } else if (focusedTaskId && key === 'enter') {
+        if (target?.closest('button, a, [role="button"]')) return;
+        e.preventDefault();
+        setSelectedTaskId(focusedTaskId);
       } else if (focusedTaskId && key === 'x') {
         e.preventDefault();
         toggleCompleteTask(focusedTaskId);
@@ -278,6 +315,7 @@ const WorkspaceShell: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeProject,
+    anyModalOpen,
     deleteTask,
     focusedTaskId,
     handleTopEscape,
@@ -286,7 +324,9 @@ const WorkspaceShell: React.FC = () => {
     nav.kind,
     navigableTaskIds,
     openQuickAdd,
+    pref.viewLayout,
     setSearchOpen,
+    setSelectedTaskId,
     todayStr,
     toggleCompleteTask,
     undoLastAction,
@@ -313,6 +353,7 @@ const WorkspaceShell: React.FC = () => {
         <button
           type="button"
           className="icon-btn sm"
+          aria-pressed={proj.isFavorite}
           aria-label={proj.isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
           title="Favorito"
           onClick={() => updateProject(proj.id, { isFavorite: !proj.isFavorite })}
@@ -394,7 +435,11 @@ const WorkspaceShell: React.FC = () => {
         <div className="view-header">
           <div>
             <h1 className="view-title">
-              <Filter size={21} color={activeFilter.color} aria-hidden="true" />
+              <Filter
+                size={21}
+                color={getReadableAccentColor(activeFilter.color, resolvedTheme)}
+                aria-hidden="true"
+              />
               {activeFilter.name}
             </h1>
             <p className="view-subtitle">
@@ -471,9 +516,12 @@ const WorkspaceShell: React.FC = () => {
       }
       if (pref.viewLayout === 'calendar') {
         return (
-          <Suspense fallback={<LazyFallback />}>
-            <CalendarView tasks={combined} showCompleted={pref.showCompleted} />
-          </Suspense>
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <h1 className="sr-only">{compactTitle}</h1>
+            <Suspense fallback={<LazyFallback />}>
+              <CalendarView tasks={combined} showCompleted={pref.showCompleted} />
+            </Suspense>
+          </div>
         );
       }
       return (
@@ -528,7 +576,11 @@ const WorkspaceShell: React.FC = () => {
     } else if (nav.kind === 'project' && activeProject) {
       headerTitle = (
         <>
-          <Hash size={21} color={activeProject.color} aria-hidden="true" />
+          <Hash
+            size={21}
+            color={getReadableAccentColor(activeProject.color, resolvedTheme)}
+            aria-hidden="true"
+          />
           {activeProject.name}
         </>
       );
@@ -536,7 +588,11 @@ const WorkspaceShell: React.FC = () => {
     } else if (nav.kind === 'label' && activeLabel) {
       headerTitle = (
         <>
-          <Tag size={21} color={activeLabel.color} aria-hidden="true" />@{activeLabel.name}
+          <Tag
+            size={21}
+            color={getReadableAccentColor(activeLabel.color, resolvedTheme)}
+            aria-hidden="true"
+          />@{activeLabel.name}
         </>
       );
     }
@@ -573,7 +629,7 @@ const WorkspaceShell: React.FC = () => {
     if (pref.viewLayout === 'calendar') {
       return (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          {activeProject && !activeProject.isInbox && (
+          {activeProject && !activeProject.isInbox ? (
             <div
               style={{
                 padding: '6px 20px',
@@ -587,6 +643,8 @@ const WorkspaceShell: React.FC = () => {
               </h1>
               {renderProjectActions(activeProject)}
             </div>
+          ) : (
+            <h1 className="sr-only">{compactTitle}</h1>
           )}
           <Suspense fallback={<LazyFallback />}>
             <CalendarView
@@ -628,6 +686,9 @@ const WorkspaceShell: React.FC = () => {
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        Saltar al contenido principal
+      </a>
       <Sidebar
         collapsed={sidebarCollapsed}
         mobileOpen={mobileMenuOpen}
@@ -638,7 +699,7 @@ const WorkspaceShell: React.FC = () => {
         }
       />
 
-      <main className="main-area">
+      <main id="main-content" tabIndex={-1} className="main-area">
         <PwaStatusBanners />
         {cloudError && (
           <div
@@ -679,6 +740,7 @@ const WorkspaceShell: React.FC = () => {
               type="button"
               className="icon-btn"
               aria-label="Abrir menú lateral"
+              aria-expanded={!sidebarCollapsed || mobileMenuOpen}
               onClick={() => {
                 if (window.innerWidth <= 860) setMobileMenuOpen((v) => !v);
                 else setSidebarCollapsed((v) => !v);
@@ -757,6 +819,7 @@ const WorkspaceShell: React.FC = () => {
         <button
           type="button"
           className={`mobile-tab-btn ${nav.kind === 'today' ? 'active' : ''}`}
+          aria-current={nav.kind === 'today' ? 'page' : undefined}
           onClick={() => setNav({ kind: 'today' })}
         >
           <Calendar size={19} aria-hidden="true" />
@@ -765,6 +828,7 @@ const WorkspaceShell: React.FC = () => {
         <button
           type="button"
           className={`mobile-tab-btn ${nav.kind === 'upcoming' ? 'active' : ''}`}
+          aria-current={nav.kind === 'upcoming' ? 'page' : undefined}
           onClick={() => setNav({ kind: 'upcoming' })}
         >
           <CalendarDays size={19} aria-hidden="true" />
@@ -773,6 +837,7 @@ const WorkspaceShell: React.FC = () => {
         <button
           type="button"
           className={`mobile-tab-btn ${nav.kind === 'inbox' ? 'active' : ''}`}
+          aria-current={nav.kind === 'inbox' ? 'page' : undefined}
           onClick={() => setNav({ kind: 'inbox' })}
         >
           <Inbox size={19} aria-hidden="true" />
@@ -781,6 +846,11 @@ const WorkspaceShell: React.FC = () => {
         <button
           type="button"
           className={`mobile-tab-btn ${nav.kind === 'filters-hub' || nav.kind === 'filter' || nav.kind === 'label' ? 'active' : ''}`}
+          aria-current={
+            nav.kind === 'filters-hub' || nav.kind === 'filter' || nav.kind === 'label'
+              ? 'page'
+              : undefined
+          }
           onClick={() => setNav({ kind: 'filters-hub' })}
         >
           <FolderKanban size={19} aria-hidden="true" />

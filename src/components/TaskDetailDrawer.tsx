@@ -32,7 +32,7 @@ import {
   sanitizeExternalUrl,
 } from '../services/googleDrive';
 import type { DriveFileEntry } from '../services/googleDrive';
-import { PRIORITY_META } from '../types/models';
+import { PRIORITY_META, getReadableAccentColor } from '../types/models';
 import type { Priority } from '../types/models';
 import { DurationPicker } from './DurationPicker';
 import { RecurrencePicker } from './RecurrencePicker';
@@ -40,6 +40,7 @@ import { RecurrencePicker } from './RecurrencePicker';
 export const TaskDetailDrawer: React.FC = () => {
   const {
     data,
+    resolvedTheme,
     selectedTaskId,
     setSelectedTaskId,
     updateTask,
@@ -295,7 +296,12 @@ export const TaskDetailDrawer: React.FC = () => {
   return (
     <AnimatePresence>
       {task && (
-        <div className="drawer-layer" role="dialog" aria-modal={isMobile} aria-label="Detalle de tarea">
+        <div
+          className="drawer-layer"
+          role={isMobile ? 'dialog' : 'complementary'}
+          aria-modal={isMobile ? true : undefined}
+          aria-label="Detalle de tarea"
+        >
           <motion.div
             className="drawer-scrim"
             initial={{ opacity: 0 }}
@@ -352,6 +358,8 @@ export const TaskDetailDrawer: React.FC = () => {
                   type="button"
                   className="icon-btn sm"
                   aria-label="Ver historial de actividad"
+                  aria-pressed={showActivity}
+                  aria-expanded={showActivity}
                   title="Ver historial de actividad"
                   onClick={() => setShowActivity((v) => !v)}
                 >
@@ -447,10 +455,11 @@ export const TaskDetailDrawer: React.FC = () => {
               >
                 <div className="form-grid-2">
                   <div className="field" style={{ marginBottom: 0 }}>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <label htmlFor="td-project" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <Folder size={13} aria-hidden="true" /> Proyecto
                     </label>
                     <select
+                      id="td-project"
                       className="select"
                       value={task.projectId}
                       onChange={(e) =>
@@ -468,8 +477,9 @@ export const TaskDetailDrawer: React.FC = () => {
                   </div>
 
                   <div className="field" style={{ marginBottom: 0 }}>
-                    <label>Sección</label>
+                    <label htmlFor="td-section">Sección</label>
                     <select
+                      id="td-section"
                       className="select"
                       value={task.sectionId ?? ''}
                       onChange={(e) =>
@@ -486,10 +496,11 @@ export const TaskDetailDrawer: React.FC = () => {
                   </div>
 
                   <div className="field" style={{ marginBottom: 0 }}>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <label htmlFor="td-date" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <Calendar size={13} aria-hidden="true" /> Fecha
                     </label>
                     <input
+                      id="td-date"
                       type="date"
                       className="input"
                       value={task.dueDate ?? ''}
@@ -500,10 +511,11 @@ export const TaskDetailDrawer: React.FC = () => {
                   </div>
 
                   <div className="field" style={{ marginBottom: 0 }}>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <label htmlFor="td-time" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <Clock size={13} aria-hidden="true" /> Hora
                     </label>
                     <input
+                      id="td-time"
                       type="time"
                       className="input"
                       value={task.dueTime ?? ''}
@@ -514,20 +526,22 @@ export const TaskDetailDrawer: React.FC = () => {
                   </div>
 
                   <div className="field" style={{ marginBottom: 0 }}>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <label htmlFor="td-duration" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <Clock size={13} aria-hidden="true" /> Duración
                     </label>
                     <DurationPicker
+                      id="td-duration"
                       value={task.durationMinutes}
                       onChange={(mins) => updateTask(task.id, { durationMinutes: mins }, true)}
                     />
                   </div>
 
                   <div className="field" style={{ marginBottom: 0 }}>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <label htmlFor="td-deadline" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <Target size={13} aria-hidden="true" /> Plazo límite
                     </label>
                     <input
+                      id="td-deadline"
                       type="date"
                       className="input"
                       value={task.deadline ?? ''}
@@ -538,10 +552,11 @@ export const TaskDetailDrawer: React.FC = () => {
                   </div>
 
                   <div className="field" style={{ marginBottom: 0 }}>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <label htmlFor="td-priority" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <Flag size={13} aria-hidden="true" /> Prioridad
                     </label>
                     <select
+                      id="td-priority"
                       className="select"
                       value={task.priority}
                       onChange={(e) =>
@@ -558,10 +573,11 @@ export const TaskDetailDrawer: React.FC = () => {
                 </div>
 
                 <div className="field" style={{ marginBottom: 0 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <label htmlFor="td-recurrence" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <Repeat size={13} aria-hidden="true" /> Recurrencia
                   </label>
                   <RecurrencePicker
+                    id="td-recurrence"
                     value={task.recurrence}
                     onChange={(rule) => updateTask(task.id, { recurrence: rule }, true)}
                   />
@@ -592,6 +608,7 @@ export const TaskDetailDrawer: React.FC = () => {
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
+                    aria-expanded={labelsOpen}
                     onClick={() => setLabelsOpen((v) => !v)}
                   >
                     {labelsOpen ? 'Ocultar' : '+ Etiqueta'}
@@ -601,15 +618,17 @@ export const TaskDetailDrawer: React.FC = () => {
                   {task.labelIds.map((id) => {
                     const lbl = data.labels.find((l) => l.id === id);
                     if (!lbl) return null;
+                    const lblColor = getReadableAccentColor(lbl.color, resolvedTheme);
                     return (
                       <span
                         key={lbl.id}
                         className="chip"
-                        style={{ color: lbl.color, borderColor: lbl.color }}
+                        style={{ color: lblColor, borderColor: lblColor }}
                       >
                         @{lbl.name}
                         <button
                           type="button"
+                          className="chip-remove-btn"
                           aria-label={`Quitar ${lbl.name}`}
                           onClick={() =>
                             updateTask(task.id, {
@@ -627,14 +646,16 @@ export const TaskDetailDrawer: React.FC = () => {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
                     {data.labels.map((l) => {
                       const active = task.labelIds.includes(l.id);
+                      const lblColor = getReadableAccentColor(l.color, resolvedTheme);
                       return (
                         <button
                           key={l.id}
                           type="button"
+                          aria-pressed={active}
                           className={`qa-pill ${active ? 'active' : ''}`}
                           style={{
-                            borderColor: active ? l.color : undefined,
-                            color: active ? l.color : undefined,
+                            borderColor: active ? lblColor : undefined,
+                            color: active ? lblColor : undefined,
                           }}
                           onClick={() =>
                             updateTask(task.id, {
@@ -673,6 +694,7 @@ export const TaskDetailDrawer: React.FC = () => {
                         {r.date} {r.time}
                         <button
                           type="button"
+                          className="chip-remove-btn"
                           aria-label="Quitar recordatorio"
                           onClick={() =>
                             updateTask(task.id, {
@@ -736,12 +758,16 @@ export const TaskDetailDrawer: React.FC = () => {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
                         <button
                           type="button"
-                          className={`task-checkbox p${sub.priority} ${sub.completed ? 'checked' : ''}`}
-                          style={{ width: 18, height: 18, marginTop: 0 }}
+                          className="cal-task-check-hit"
                           aria-label={sub.completed ? 'Marcar como pendiente' : `Completar ${sub.title}`}
                           onClick={() => toggleCompleteTask(sub.id)}
                         >
-                          <Check size={11} strokeWidth={3} className="check-icon" />
+                          <span
+                            className={`task-checkbox p${sub.priority} ${sub.completed ? 'checked' : ''}`}
+                            style={{ width: 18, height: 18, marginTop: 0 }}
+                          >
+                            <Check size={11} strokeWidth={3} className="check-icon" />
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -777,13 +803,18 @@ export const TaskDetailDrawer: React.FC = () => {
                 <form onSubmit={handleAddSubtask} style={{ display: 'flex', gap: 8 }}>
                   <input
                     className="input"
+                    aria-label="Nueva subtarea"
                     maxLength={500}
                     value={newSubtaskTitle}
                     onChange={(e) => setNewSubtaskTitle(e.target.value)}
                     placeholder="Añadir subtarea..."
                   />
-                  <button type="submit" className="btn btn-secondary btn-sm">
-                    <Plus size={14} /> Añadir
+                  <button
+                    type="submit"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!newSubtaskTitle.trim()}
+                  >
+                    <Plus size={14} aria-hidden="true" /> Añadir
                   </button>
                 </form>
               </div>
@@ -816,6 +847,7 @@ export const TaskDetailDrawer: React.FC = () => {
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
+                      aria-expanded={driveFormOpen}
                       onClick={() => setDriveFormOpen((v) => !v)}
                     >
                       {driveFormOpen ? 'Cancelar' : '+ Enlace'}
@@ -986,7 +1018,7 @@ export const TaskDetailDrawer: React.FC = () => {
                         placeholder="Nombre (opcional)"
                       />
                     </div>
-                    {driveError && <div className="form-error">{driveError}</div>}
+                    {driveError && <div role="alert" className="form-error">{driveError}</div>}
                     <div>
                       <button type="submit" className="btn btn-secondary btn-sm">
                         Vincular enlace
@@ -1022,6 +1054,7 @@ export const TaskDetailDrawer: React.FC = () => {
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
+                        alignItems: 'center',
                         fontSize: 'var(--text-sm)',
                         color: 'var(--text-tertiary)',
                         marginBottom: 3,
@@ -1033,6 +1066,7 @@ export const TaskDetailDrawer: React.FC = () => {
                       </span>
                       <button
                         type="button"
+                        className="icon-btn sm"
                         onClick={() => deleteComment(task.id, c.id)}
                         aria-label="Eliminar comentario"
                       >
@@ -1045,6 +1079,7 @@ export const TaskDetailDrawer: React.FC = () => {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
+                    if (!newComment.trim()) return;
                     addComment(task.id, newComment);
                     setNewComment('');
                   }}
@@ -1052,12 +1087,17 @@ export const TaskDetailDrawer: React.FC = () => {
                 >
                   <input
                     className="input"
+                    aria-label="Escribir un comentario"
                     maxLength={5000}
                     value={newComment}
                     onChange={(e) => setNewComment(e.target.value)}
                     placeholder="Escribe un comentario..."
                   />
-                  <button type="submit" className="btn btn-primary btn-sm">
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={!newComment.trim()}
+                  >
                     <Send size={13} aria-hidden="true" /> Enviar
                   </button>
                 </form>

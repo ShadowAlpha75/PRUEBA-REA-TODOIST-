@@ -22,18 +22,26 @@ export interface KarmaLevelDef {
   minPoints: number;
   maxPoints: number | null;
   color: string;
+  darkColor: string;
 }
 
 export const KARMA_LEVELS: KarmaLevelDef[] = [
-  { level: 'Principiante', minPoints: 0, maxPoints: 499, color: '#64748b' },
-  { level: 'Novato', minPoints: 500, maxPoints: 2499, color: '#047857' },
-  { level: 'Intermedio', minPoints: 2500, maxPoints: 4999, color: '#0e7490' },
-  { level: 'Profesional', minPoints: 5000, maxPoints: 7499, color: '#1d4ed8' },
-  { level: 'Experto', minPoints: 7500, maxPoints: 9999, color: '#b45309' },
-  { level: 'Maestro', minPoints: 10000, maxPoints: 19999, color: '#c9382e' },
-  { level: 'Gran Maestro', minPoints: 20000, maxPoints: 49999, color: '#be123c' },
-  { level: 'Iluminado', minPoints: 50000, maxPoints: null, color: '#854d0e' },
+  { level: 'Principiante', minPoints: 0, maxPoints: 499, color: '#64748b', darkColor: '#cbd5e1' },
+  { level: 'Novato', minPoints: 500, maxPoints: 2499, color: '#047857', darkColor: '#34d399' },
+  { level: 'Intermedio', minPoints: 2500, maxPoints: 4999, color: '#0e7490', darkColor: '#38bdf8' },
+  { level: 'Profesional', minPoints: 5000, maxPoints: 7499, color: '#1d4ed8', darkColor: '#93c5fd' },
+  { level: 'Experto', minPoints: 7500, maxPoints: 9999, color: '#b45309', darkColor: '#fbbf24' },
+  { level: 'Maestro', minPoints: 10000, maxPoints: 19999, color: '#c9382e', darkColor: '#fca5a5' },
+  { level: 'Gran Maestro', minPoints: 20000, maxPoints: 49999, color: '#be123c', darkColor: '#fda4af' },
+  { level: 'Iluminado', minPoints: 50000, maxPoints: null, color: '#854d0e', darkColor: '#fde047' },
 ];
+
+export function getKarmaLevelColor(
+  level: KarmaLevelDef,
+  resolvedTheme: 'light' | 'dark'
+): string {
+  return resolvedTheme === 'dark' ? level.darkColor : level.color;
+}
 
 export interface KarmaLevelInfo {
   current: KarmaLevelDef;

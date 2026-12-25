@@ -2,13 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { Filter, Pencil, Plus, Star, Tag, Trash2, Check, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { evaluateFilterQuery } from '../lib/filterEngine';
-import { PROJECT_COLORS } from '../types/models';
+import { PROJECT_COLORS, getReadableAccentColor } from '../types/models';
 import type { CustomFilter } from '../types/models';
 import { FilterModal } from './FilterModal';
 
 export const FiltersLabelsView: React.FC = () => {
   const {
     data,
+    resolvedTheme,
     setNav,
     updateFilter,
     deleteFilter,
@@ -133,10 +134,23 @@ export const FiltersLabelsView: React.FC = () => {
                 className="task-row"
                 style={{ alignItems: 'center', padding: '11px 6px' }}
               >
-                <Filter size={16} color={f.color} style={{ flexShrink: 0 }} aria-hidden="true" />
+                <Filter
+                  size={16}
+                  color={getReadableAccentColor(f.color, resolvedTheme)}
+                  style={{ flexShrink: 0 }}
+                  aria-hidden="true"
+                />
                 <div
                   className="task-row-body"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setNav({ kind: 'filter', filterId: f.id })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setNav({ kind: 'filter', filterId: f.id });
+                    }
+                  }}
                 >
                   <div className="task-row-title">{f.name}</div>
                   <div
@@ -152,7 +166,12 @@ export const FiltersLabelsView: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn sm"
-                  aria-label="Marcar filtro como favorito"
+                  aria-pressed={f.isFavorite}
+                  aria-label={
+                    f.isFavorite
+                      ? `Quitar filtro ${f.name} de favoritos`
+                      : `Marcar filtro ${f.name} como favorito`
+                  }
                   onClick={() => updateFilter(f.id, { isFavorite: !f.isFavorite })}
                 >
                   <Star
@@ -164,7 +183,7 @@ export const FiltersLabelsView: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn sm"
-                  aria-label="Editar filtro"
+                  aria-label={`Editar filtro ${f.name}`}
                   onClick={() => {
                     setEditingFilter(f);
                     setFilterModalOpen(true);
@@ -175,7 +194,7 @@ export const FiltersLabelsView: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn sm"
-                  aria-label="Eliminar filtro"
+                  aria-label={`Eliminar filtro ${f.name}`}
                   onClick={() => deleteFilter(f.id)}
                 >
                   <Trash2 size={14} />
@@ -213,6 +232,7 @@ export const FiltersLabelsView: React.FC = () => {
             type="button"
             id="btn-add-label"
             className="btn btn-secondary btn-sm"
+            aria-expanded={addingLabel}
             onClick={() => {
               setAddingLabel((v) => !v);
               setLabelError(null);
@@ -237,6 +257,7 @@ export const FiltersLabelsView: React.FC = () => {
               <input
                 autoFocus
                 className="input"
+                aria-label="Nombre de la nueva etiqueta"
                 maxLength={80}
                 style={{ flex: 1, minWidth: 160 }}
                 value={newLabelName}
@@ -263,7 +284,7 @@ export const FiltersLabelsView: React.FC = () => {
                 Guardar
               </button>
             </div>
-            {labelError && <div className="form-error">{labelError}</div>}
+            {labelError && <div role="alert" className="form-error">{labelError}</div>}
           </form>
         )}
 
@@ -321,10 +342,23 @@ export const FiltersLabelsView: React.FC = () => {
                 className="task-row"
                 style={{ alignItems: 'center', padding: '10px 6px' }}
               >
-                <Tag size={15} color={l.color} style={{ flexShrink: 0 }} aria-hidden="true" />
+                <Tag
+                  size={15}
+                  color={getReadableAccentColor(l.color, resolvedTheme)}
+                  style={{ flexShrink: 0 }}
+                  aria-hidden="true"
+                />
                 <div
                   className="task-row-body"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setNav({ kind: 'label', labelId: l.id })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setNav({ kind: 'label', labelId: l.id });
+                    }
+                  }}
                 >
                   <div className="task-row-title">@{l.name}</div>
                 </div>
@@ -334,7 +368,12 @@ export const FiltersLabelsView: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn sm"
-                  aria-label="Marcar etiqueta como favorita"
+                  aria-pressed={l.isFavorite}
+                  aria-label={
+                    l.isFavorite
+                      ? `Quitar etiqueta ${l.name} de favoritos`
+                      : `Marcar etiqueta ${l.name} como favorita`
+                  }
                   onClick={() => updateLabel(l.id, { isFavorite: !l.isFavorite })}
                 >
                   <Star
@@ -346,7 +385,7 @@ export const FiltersLabelsView: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn sm"
-                  aria-label="Editar etiqueta"
+                  aria-label={`Editar etiqueta ${l.name}`}
                   onClick={() => startEditLabel(l.id, l.name, l.color)}
                 >
                   <Pencil size={14} />
@@ -354,7 +393,7 @@ export const FiltersLabelsView: React.FC = () => {
                 <button
                   type="button"
                   className="icon-btn sm"
-                  aria-label="Eliminar etiqueta"
+                  aria-label={`Eliminar etiqueta ${l.name}`}
                   onClick={() => deleteLabel(l.id)}
                 >
                   <Trash2 size={14} />

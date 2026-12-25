@@ -236,6 +236,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                       <button
                         key={tpl.key}
                         type="button"
+                        aria-pressed={template === tpl.key}
                         onClick={() => {
                           setTemplate(tpl.key);
                           if (tpl.key !== 'blank') setViewLayout('board');

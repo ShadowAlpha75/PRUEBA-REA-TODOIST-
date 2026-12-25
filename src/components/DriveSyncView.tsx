@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   CloudUpload,
@@ -40,6 +40,7 @@ export const DriveSyncView: React.FC = () => {
     pushToast,
   } = useApp();
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [clientIdInput, setClientIdInput] = useState(data.settings.googleDrive.clientId ?? '');
   const [busy, setBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -263,7 +264,7 @@ export const DriveSyncView: React.FC = () => {
       </div>
 
       {statusError && (
-        <div className="alert-banner danger" style={{ marginBottom: 14 }}>
+        <div role="alert" className="alert-banner danger" style={{ marginBottom: 14 }}>
           {statusError}
         </div>
       )}
@@ -382,15 +383,22 @@ export const DriveSyncView: React.FC = () => {
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleDownloadJson}>
                 <Download size={14} aria-hidden="true" /> Descargar respaldo
               </button>
-              <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="sr-only"
+                tabIndex={-1}
+                aria-hidden="true"
+                onChange={(e) => void handleImportJson(e)}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => fileInputRef.current?.click()}
+              >
                 <Upload size={14} aria-hidden="true" /> Importar respaldo
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  hidden
-                  onChange={(e) => void handleImportJson(e)}
-                />
-              </label>
+              </button>
             </div>
           </div>
 

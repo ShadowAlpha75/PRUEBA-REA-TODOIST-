@@ -17,7 +17,7 @@ import { formatDuration, generateId, getTodayStr } from '../lib/dateUtils';
 import { parseQuickAddInput, stripAccents } from '../lib/nlpParser';
 import { SPRING_UI } from '../lib/physics';
 import { parseGoogleDriveUrl } from '../services/googleDrive';
-import { PRIORITY_META } from '../types/models';
+import { PRIORITY_META, getReadableAccentColor } from '../types/models';
 import type { Priority, RecurrenceRule } from '../types/models';
 import { DurationPicker } from './DurationPicker';
 import { RecurrencePicker } from './RecurrencePicker';
@@ -35,6 +35,7 @@ interface AutocompleteCandidate {
 export const QuickAddModal: React.FC = () => {
   const {
     data,
+    resolvedTheme,
     quickAddOpen,
     quickAddDefaults,
     closeQuickAdd,
@@ -429,6 +430,16 @@ export const QuickAddModal: React.FC = () => {
                   id="quick-add-title-input"
                   data-autofocus
                   className="quick-add-title-input"
+                  aria-label="Título de la tarea"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={autocomplete.length > 0}
+                  aria-controls={autocomplete.length > 0 ? 'qa-autocomplete-listbox' : undefined}
+                  aria-activedescendant={
+                    autocomplete.length > 0 && autocomplete[activeAcIdx]
+                      ? `qa-ac-opt-${activeAcIdx}`
+                      : undefined
+                  }
                   maxLength={500}
                   value={input}
                   onChange={(e) => {
@@ -443,10 +454,16 @@ export const QuickAddModal: React.FC = () => {
                   autoComplete="off"
                 />
                 {autocomplete.length > 0 && (
-                  <div className="autocomplete-popover" role="listbox" aria-label="Sugerencias">
+                  <div
+                    id="qa-autocomplete-listbox"
+                    className="autocomplete-popover"
+                    role="listbox"
+                    aria-label="Sugerencias"
+                  >
                     {autocomplete.map((item, idx) => (
                       <button
                         key={item.id}
+                        id={`qa-ac-opt-${idx}`}
                         type="button"
                         role="option"
                         aria-selected={idx === activeAcIdx}
@@ -457,13 +474,27 @@ export const QuickAddModal: React.FC = () => {
                         }}
                       >
                         {item.trigger === '#' && (
-                          <Hash size={14} color={item.color ?? 'var(--text-secondary)'} />
+                          <Hash
+                            size={14}
+                            color={
+                              item.color
+                                ? getReadableAccentColor(item.color, resolvedTheme)
+                                : 'var(--text-secondary)'
+                            }
+                          />
                         )}
                         {item.trigger === '@' &&
                           (item.isNew ? (
                             <Plus size={14} color="var(--accent)" />
                           ) : (
-                            <Tag size={14} color={item.color ?? 'var(--text-secondary)'} />
+                            <Tag
+                              size={14}
+                              color={
+                                item.color
+                                  ? getReadableAccentColor(item.color, resolvedTheme)
+                                  : 'var(--text-secondary)'
+                              }
+                            />
                           ))}
                         {item.trigger === '/' && <Folder size={14} color="var(--text-secondary)" />}
                         <span>
@@ -477,6 +508,7 @@ export const QuickAddModal: React.FC = () => {
 
               <textarea
                 className="quick-add-desc-input"
+                aria-label="Descripción o notas adicionales"
                 maxLength={5000}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -510,6 +542,7 @@ export const QuickAddModal: React.FC = () => {
               <div className="quick-add-toolbar">
                 <button
                   type="button"
+                  aria-expanded={openPicker === 'date'}
                   className={`qa-pill ${effectiveDate || effectiveDuration || effectiveRecurrence ? 'active' : ''}`}
                   onClick={() => setOpenPicker((p) => (p === 'date' ? null : 'date'))}
                 >
@@ -522,6 +555,7 @@ export const QuickAddModal: React.FC = () => {
 
                 <button
                   type="button"
+                  aria-expanded={openPicker === 'priority'}
                   className={`qa-pill ${effectivePriority < 4 ? 'active' : ''}`}
                   onClick={() => setOpenPicker((p) => (p === 'priority' ? null : 'priority'))}
                   style={
@@ -540,6 +574,7 @@ export const QuickAddModal: React.FC = () => {
 
                 <button
                   type="button"
+                  aria-expanded={openPicker === 'labels'}
                   className={`qa-pill ${effectiveLabelIds.length > 0 ? 'active' : ''}`}
                   onClick={() => setOpenPicker((p) => (p === 'labels' ? null : 'labels'))}
                 >
@@ -551,6 +586,7 @@ export const QuickAddModal: React.FC = () => {
 
                 <button
                   type="button"
+                  aria-expanded={openPicker === 'reminder'}
                   className={`qa-pill ${reminderTime ? 'active' : ''}`}
                   onClick={() => setOpenPicker((p) => (p === 'reminder' ? null : 'reminder'))}
                 >
@@ -560,6 +596,7 @@ export const QuickAddModal: React.FC = () => {
 
                 <button
                   type="button"
+                  aria-expanded={openPicker === 'drive'}
                   className={`qa-pill ${driveLinkInput.trim() ? 'active' : ''}`}
                   onClick={() => setOpenPicker((p) => (p === 'drive' ? null : 'drive'))}
                 >
@@ -668,6 +705,7 @@ export const QuickAddModal: React.FC = () => {
                         <button
                           key={p}
                           type="button"
+                          aria-pressed={effectivePriority === p}
                           className={effectivePriority === p ? 'active' : ''}
                           style={{
                             color: effectivePriority === p ? PRIORITY_META[p].color : undefined,
@@ -697,14 +735,16 @@ export const QuickAddModal: React.FC = () => {
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                       {data.labels.map((l) => {
                         const selected = effectiveLabelIds.includes(l.id);
+                        const lblColor = getReadableAccentColor(l.color, resolvedTheme);
                         return (
                           <button
                             key={l.id}
                             type="button"
+                            aria-pressed={selected}
                             className={`qa-pill ${selected ? 'active' : ''}`}
                             style={{
-                              borderColor: selected ? l.color : undefined,
-                              color: selected ? l.color : undefined,
+                              borderColor: selected ? lblColor : undefined,
+                              color: selected ? lblColor : undefined,
                             }}
                             onClick={() => {
                               const nlpTokenIds = parsed.tokens
@@ -804,7 +844,7 @@ export const QuickAddModal: React.FC = () => {
                       }}
                       placeholder="https://docs.google.com/..."
                     />
-                    {driveError && <div className="form-error">{driveError}</div>}
+                    {driveError && <div role="alert" className="form-error">{driveError}</div>}
                   </motion.div>
                 )}
               </AnimatePresence>

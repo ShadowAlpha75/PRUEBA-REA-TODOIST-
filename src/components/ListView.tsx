@@ -8,6 +8,7 @@ import { useTodayStr } from '../hooks/useTodayStr';
 import { addDays } from '../lib/dateUtils';
 import { SPRING_UI } from '../lib/physics';
 import { groupTasks, sortTasks } from '../lib/taskUtils';
+import { getReadableAccentColor } from '../types/models';
 import type { GroupBy, Priority, SortBy, Task } from '../types/models';
 import { TaskRow } from './TaskRow';
 
@@ -51,7 +52,7 @@ export const ListView: React.FC<ListViewProps> = ({
   defaultLabelId = null,
   focusedTaskId = null,
 }) => {
-  const { data, sectionsById } = useWorkspaceData();
+  const { data, sectionsById, resolvedTheme } = useWorkspaceData();
   const {
     addTask,
     addSection,
@@ -422,7 +423,15 @@ export const ListView: React.FC<ListViewProps> = ({
                 <button
                   type="button"
                   className="task-section-title-btn"
-                  style={group.color ? { color: group.color } : undefined}
+                  style={
+                    group.color
+                      ? {
+                          color: group.color.startsWith('#')
+                            ? getReadableAccentColor(group.color, resolvedTheme)
+                            : group.color,
+                        }
+                      : undefined
+                  }
                   aria-expanded={!isCollapsed}
                   onClick={() => {
                     if (secObj) updateSection(secObj.id, { collapsed: !secObj.collapsed });
@@ -552,6 +561,7 @@ export const ListView: React.FC<ListViewProps> = ({
                 autoFocus
                 className="input"
                 maxLength={120}
+                aria-label="Nombre de la nueva sección"
                 value={sectionName}
                 onChange={(e) => setSectionName(e.target.value)}
                 onKeyDown={(e) => {

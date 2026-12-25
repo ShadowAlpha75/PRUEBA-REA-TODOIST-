@@ -5,6 +5,7 @@ import { useUiModalActions } from '../context/UiModalContext';
 import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
 import { formatDuration, getDateBadgeMeta } from '../lib/dateUtils';
 import { groupTasks, sortTasks } from '../lib/taskUtils';
+import { getReadableAccentColor } from '../types/models';
 import type { GroupBy, Priority, SortBy, Task } from '../types/models';
 
 const EMPTY_TASKS: Task[] = [];
@@ -37,7 +38,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   groupBy,
   showCompleted,
 }) => {
-  const { data, subtasksByParentId } = useWorkspaceData();
+  const { data, subtasksByParentId, resolvedTheme } = useWorkspaceData();
   const { addTask, addSection, deleteSection, updateTask, toggleCompleteTask } =
     useWorkspaceActions();
   const { setSelectedTaskId } = useUiModalActions();
@@ -228,7 +229,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 7,
-                  color: col.color || 'var(--text-primary)',
+                  color: col.color?.startsWith('#')
+                    ? getReadableAccentColor(col.color, resolvedTheme)
+                    : col.color || 'var(--text-primary)',
                 }}
               >
                 {col.label || 'Tareas'}
@@ -257,6 +260,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 return (
                   <article
                     key={task.id}
+                    role="button"
+                    tabIndex={0}
                     className={`board-card ${task.completed ? 'completed' : ''} ${
                       isDraggingSource ? 'is-dragging-source' : ''
                     }`}
@@ -264,6 +269,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
                     onClick={() => {
                       if (suppressClickRef.current) return;
                       setSelectedTaskId(task.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedTaskId(task.id);
+                      }
                     }}
                   >
                     <button
@@ -331,6 +343,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
                   ref={inlineInputRef}
                   autoFocus
                   className="input"
+                  aria-label="Nueva tarea en columna"
+                  maxLength={500}
                   value={inlineTitle}
                   onChange={(e) => setInlineTitle(e.target.value)}
                   onKeyDown={(e) => {
@@ -390,6 +404,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <input
                 autoFocus
                 className="input"
+                aria-label="Nombre de nueva sección"
                 maxLength={120}
                 value={newColName}
                 onChange={(e) => setNewColName(e.target.value)}
