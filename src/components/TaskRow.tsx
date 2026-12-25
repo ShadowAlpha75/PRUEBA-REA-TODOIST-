@@ -16,7 +16,9 @@ import {
   Target,
   Trash2,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useSelectionActions, useSelectionState } from '../context/SelectionContext';
+import { useUiModalActions } from '../context/UiModalContext';
+import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
 import { useClickOutside } from '../hooks/useClickOutside';
 import {
   addDays,
@@ -32,6 +34,8 @@ import { SPRING_GESTURE, SPRING_UI } from '../lib/physics';
 import { PRIORITY_META } from '../types/models';
 import type { Task } from '../types/models';
 
+const EMPTY_TASKS: Task[] = [];
+
 interface TaskRowProps {
   task: Task;
   showProject?: boolean;
@@ -42,7 +46,7 @@ interface TaskRowProps {
   orderedVisibleIds?: string[];
 }
 
-export const TaskRow: React.FC<TaskRowProps> = ({
+const TaskRowInner: React.FC<TaskRowProps> = ({
   task,
   showProject = true,
   reorderable = true,
@@ -51,16 +55,11 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   onPointerDragStart,
   orderedVisibleIds,
 }) => {
-  const {
-    data,
-    toggleCompleteTask,
-    setSelectedTaskId,
-    deleteTask,
-    updateTask,
-    selectedTaskIds,
-    selectionMode,
-    toggleSelectTask,
-  } = useApp();
+  const { projectsById, labelsById, subtasksByParentId } = useWorkspaceData();
+  const { toggleCompleteTask, deleteTask, updateTask } = useWorkspaceActions();
+  const { setSelectedTaskId } = useUiModalActions();
+  const { selectedTaskIds, selectionMode } = useSelectionState();
+  const { toggleSelectTask } = useSelectionActions();
 
   const [subtasksExpanded, setSubtasksExpanded] = useState(false);
   const [completingVisual, setCompletingVisual] = useState(false);
@@ -90,14 +89,14 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     };
   }, []);
 
-  const project = data.projects.find((p) => p.id === task.projectId);
-  const subtasks = data.tasks.filter((t) => t.parentId === task.id);
+  const project = projectsById.get(task.projectId);
+  const subtasks = subtasksByParentId.get(task.id) ?? EMPTY_TASKS;
   const doneSubtasks = subtasks.filter((t) => t.completed).length;
   const dateMeta = task.dueDate ? getDateBadgeMeta(task.dueDate, task.dueTime) : null;
   const isBatchSelected = selectedTaskIds.has(task.id);
 
   const taskLabels = task.labelIds
-    .map((id) => data.labels.find((l) => l.id === id))
+    .map((id) => labelsById.get(id))
     .filter((l): l is NonNullable<typeof l> => Boolean(l));
 
   const handleCompleteClick = (e: React.MouseEvent) => {
@@ -369,3 +368,5 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     </div>
   );
 };
+
+export const TaskRow = React.memo(TaskRowInner);

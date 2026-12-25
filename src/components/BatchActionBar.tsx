@@ -1,20 +1,18 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Calendar, CheckCircle2, Flag, Trash2, X } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useSelectionActions, useSelectionState } from '../context/SelectionContext';
+import { useUiModalActions } from '../context/UiModalContext';
+import { useWorkspaceActions } from '../context/WorkspaceContext';
 import { addDays, getTodayStr } from '../lib/dateUtils';
 import { SPRING_UI } from '../lib/physics';
 import type { Priority } from '../types/models';
 
 export const BatchActionBar: React.FC = () => {
-  const {
-    selectedTaskIds,
-    clearSelection,
-    batchUpdateTasks,
-    batchCompleteTasks,
-    batchDeleteTasks,
-    requestConfirm,
-  } = useApp();
+  const { selectedTaskIds } = useSelectionState();
+  const { clearSelection } = useSelectionActions();
+  const { batchUpdateTasks, batchCompleteTasks, batchDeleteTasks } = useWorkspaceActions();
+  const { requestConfirm } = useUiModalActions();
 
   const count = selectedTaskIds.size;
 

@@ -12,7 +12,9 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { usePwa } from '../context/PwaContext';
+import { useUiModalActions, useUiModalState } from '../context/UiModalContext';
+import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { stripAccents } from '../lib/nlpParser';
 import { SPRING_UI } from '../lib/physics';
@@ -24,18 +26,18 @@ interface FlatSearchItem {
 }
 
 export const SearchModal: React.FC = () => {
+  const { data, resolvedTheme, projectsById } = useWorkspaceData();
+  const { updateSettings } = useWorkspaceActions();
+  const { searchOpen } = useUiModalState();
   const {
-    data,
-    searchOpen,
     setSearchOpen,
     setSelectedTaskId,
     setNav,
     openQuickAdd,
-    updateSettings,
-    isInstalledPwa,
     setInstallModalOpen,
     pushEscapeHandler,
-  } = useApp();
+  } = useUiModalActions();
+  const { isInstalledPwa } = usePwa();
 
   const cardRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
@@ -53,11 +55,7 @@ export const SearchModal: React.FC = () => {
     return pushEscapeHandler(() => setSearchOpen(false));
   }, [searchOpen, setSearchOpen, pushEscapeHandler]);
 
-  const isDark =
-    data.settings.theme === 'dark' ||
-    (data.settings.theme === 'system' &&
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const isDark = resolvedTheme === 'dark';
 
   const results = useMemo(() => {
     const q = stripAccents(query).toLowerCase().trim();
@@ -453,7 +451,7 @@ export const SearchModal: React.FC = () => {
                 ) : (
                   results.tasks.map((t) => {
                     const idx = cursorIdx++;
-                    const proj = data.projects.find((p) => p.id === t.projectId);
+                    const proj = projectsById.get(t.projectId);
                     return (
                       <button
                         key={t.id}

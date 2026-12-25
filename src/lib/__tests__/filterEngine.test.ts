@@ -87,7 +87,7 @@ describe('filterEngine y utilidades V2', () => {
     expect(wouldCreateProjectCycle('proj_work', 'proj_launch', data.projects)).toBe(true);
     expect(wouldCreateProjectCycle('proj_work', 'proj_personal', data.projects)).toBe(false);
 
-    const upcoming = getUpcomingTasks(data.tasks, '2026-12-22', false);
+    const upcoming = getUpcomingTasks(data.tasks, false);
     expect(upcoming.every((t) => t.dueDate !== null && !t.completed)).toBe(true);
   });
 

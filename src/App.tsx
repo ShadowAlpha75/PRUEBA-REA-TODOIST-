@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import {
   Archive,
@@ -16,26 +16,26 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { AppProvider, useApp } from './context/AppContext';
+import { AppProvider } from './context/AppContext';
+import { useCloudSync } from './context/CloudSyncContext';
+import { useSelectionActions, useSelectionState } from './context/SelectionContext';
+import { useUiModalActions, useUiModalState } from './context/UiModalContext';
+import { useWorkspaceActions, useWorkspaceData } from './context/WorkspaceContext';
 import { useTodayStr } from './hooks/useTodayStr';
 import { formatLongDateES, toLocalDateFromIso } from './lib/dateUtils';
 import { evaluateFilterQuery } from './lib/filterEngine';
-import { getActiveProjectIds, getUpcomingTasks } from './lib/projectUtils';
+import { getUpcomingTasks } from './lib/projectUtils';
 import { sortTasks } from './lib/taskUtils';
 import type { CustomFilter, Priority, Project, ViewPreference } from './types/models';
 import { Sidebar } from './components/Sidebar';
 import { ListView } from './components/ListView';
 import { BoardView } from './components/BoardView';
-import { CalendarView } from './components/CalendarView';
 import { ViewDisplayMenu } from './components/ViewDisplayMenu';
 import { QuickAddModal } from './components/QuickAddModal';
-import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { SearchModal } from './components/SearchModal';
 import { ProjectModal } from './components/ProjectModal';
 import { FilterModal } from './components/FilterModal';
 import { FiltersLabelsView } from './components/FiltersLabelsView';
-import { ReportsProductivityView } from './components/ReportsProductivityView';
-import { DriveSyncView } from './components/DriveSyncView';
 import { CloudAuthModal } from './components/CloudAuthModal';
 import { SettingsModal } from './components/SettingsModal';
 import { UndoToast } from './components/UndoToast';
@@ -44,37 +44,69 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { PwaInstallModal, PwaStatusBanners } from './components/PwaInstallModal';
 import { BatchActionBar } from './components/BatchActionBar';
 
+const CalendarView = React.lazy(() =>
+  import('./components/CalendarView').then((m) => ({ default: m.CalendarView }))
+);
+const ReportsProductivityView = React.lazy(() =>
+  import('./components/ReportsProductivityView').then((m) => ({
+    default: m.ReportsProductivityView,
+  }))
+);
+const DriveSyncView = React.lazy(() =>
+  import('./components/DriveSyncView').then((m) => ({ default: m.DriveSyncView }))
+);
+const TaskDetailDrawer = React.lazy(() =>
+  import('./components/TaskDetailDrawer').then((m) => ({ default: m.TaskDetailDrawer }))
+);
+
+const LazyFallback: React.FC = () => (
+  <div
+    style={{
+      padding: '28px 24px',
+      color: 'var(--text-tertiary)',
+      fontSize: 'var(--text-sm)',
+    }}
+  >
+    Cargando vista...
+  </div>
+);
+
 const WorkspaceShell: React.FC = () => {
+  const { data, activeProjectIds } = useWorkspaceData();
   const {
-    data,
-    nav,
-    setNav,
-    openQuickAdd,
-    setSearchOpen,
-    cloudUser,
-    cloudError,
-    clearCloudError,
-    setCloudModalOpen,
     getViewPref,
     updateViewPref,
     updateProject,
     archiveProject,
     deleteProject,
-    requestConfirm,
-    handleTopEscape,
     undoLastAction,
     toggleCompleteTask,
     updateTask,
     deleteTask,
-    selectionMode,
-    setSelectionMode,
-  } = useApp();
+  } = useWorkspaceActions();
+  const { nav, selectedTaskId } = useUiModalState();
+  const {
+    setNav,
+    openQuickAdd,
+    setSearchOpen,
+    setCloudModalOpen,
+    requestConfirm,
+    handleTopEscape,
+  } = useUiModalActions();
+  const { cloudUser, cloudError, clearCloudError } = useCloudSync();
+  const { selectionMode } = useSelectionState();
+  const { setSelectionMode } = useSelectionActions();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [drawerLoaded, setDrawerLoaded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (selectedTaskId) setDrawerLoaded(true);
+  }, [selectedTaskId]);
 
   const [projectModalState, setProjectModalState] = useState<{
     open: boolean;
@@ -110,8 +142,6 @@ const WorkspaceShell: React.FC = () => {
     nav.kind === 'filter' ||
     nav.kind === 'label';
 
-  const activeProjectIds = useMemo(() => getActiveProjectIds(data.projects), [data.projects]);
-
   const viewTasks = useMemo(() => {
     if (nav.kind === 'inbox') {
       return data.tasks.filter((t) => t.projectId === 'inbox');
@@ -132,7 +162,7 @@ const WorkspaceShell: React.FC = () => {
     }
     if (nav.kind === 'upcoming') {
       const activeTasks = data.tasks.filter((t) => activeProjectIds.has(t.projectId));
-      return getUpcomingTasks(activeTasks, todayStr, true);
+      return getUpcomingTasks(activeTasks, true);
     }
     if (nav.kind === 'project') {
       return data.tasks.filter((t) => t.projectId === nav.projectId);
@@ -345,10 +375,18 @@ const WorkspaceShell: React.FC = () => {
       return <FiltersLabelsView />;
     }
     if (nav.kind === 'reports') {
-      return <ReportsProductivityView initialTab={nav.tab ?? 'productivity'} />;
+      return (
+        <Suspense fallback={<LazyFallback />}>
+          <ReportsProductivityView initialTab={nav.tab ?? 'productivity'} />
+        </Suspense>
+      );
     }
     if (nav.kind === 'drive') {
-      return <DriveSyncView />;
+      return (
+        <Suspense fallback={<LazyFallback />}>
+          <DriveSyncView />
+        </Suspense>
+      );
     }
 
     if (nav.kind === 'filter' && activeFilter) {
@@ -432,7 +470,11 @@ const WorkspaceShell: React.FC = () => {
         );
       }
       if (pref.viewLayout === 'calendar') {
-        return <CalendarView tasks={combined} showCompleted={pref.showCompleted} />;
+        return (
+          <Suspense fallback={<LazyFallback />}>
+            <CalendarView tasks={combined} showCompleted={pref.showCompleted} />
+          </Suspense>
+        );
       }
       return (
         <div className="view-container">
@@ -546,12 +588,14 @@ const WorkspaceShell: React.FC = () => {
               {renderProjectActions(activeProject)}
             </div>
           )}
-          <CalendarView
-            tasks={viewTasks}
-            initialMode={nav.kind === 'today' ? 'day' : 'week'}
-            showCompleted={pref.showCompleted}
-            projectIdDefault={activeProject?.id}
-          />
+          <Suspense fallback={<LazyFallback />}>
+            <CalendarView
+              tasks={viewTasks}
+              initialMode={nav.kind === 'today' ? 'day' : 'week'}
+              showCompleted={pref.showCompleted}
+              projectIdDefault={activeProject?.id}
+            />
+          </Suspense>
         </div>
       );
     }
@@ -763,7 +807,11 @@ const WorkspaceShell: React.FC = () => {
 
       {/* Capas globales */}
       <QuickAddModal />
-      <TaskDetailDrawer />
+      {drawerLoaded && (
+        <Suspense fallback={null}>
+          <TaskDetailDrawer />
+        </Suspense>
+      )}
       <SearchModal />
       <ProjectModal
         open={projectModalState.open}

@@ -1,9 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Check, Clock, HardDrive, Plus, Repeat, Trash2 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useToastActions } from '../context/ToastContext';
+import { useUiModalActions } from '../context/UiModalContext';
+import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
 import { formatDuration, getDateBadgeMeta } from '../lib/dateUtils';
 import { groupTasks, sortTasks } from '../lib/taskUtils';
 import type { GroupBy, Priority, SortBy, Task } from '../types/models';
+
+const EMPTY_TASKS: Task[] = [];
 
 interface BoardViewProps {
   tasks: Task[];
@@ -33,16 +37,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
   groupBy,
   showCompleted,
 }) => {
-  const {
-    data,
-    addTask,
-    addSection,
-    deleteSection,
-    updateTask,
-    toggleCompleteTask,
-    setSelectedTaskId,
-    pushToast,
-  } = useApp();
+  const { data, subtasksByParentId } = useWorkspaceData();
+  const { addTask, addSection, deleteSection, updateTask, toggleCompleteTask } =
+    useWorkspaceActions();
+  const { setSelectedTaskId } = useUiModalActions();
+  const { pushToast } = useToastActions();
 
   const [addingCol, setAddingCol] = useState(false);
   const [newColName, setNewColName] = useState('');
@@ -53,15 +52,19 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const [dragState, setDragState] = useState<BoardDragState | null>(null);
   const dragRef = useRef<BoardDragState | null>(null);
   const suppressClickRef = useRef(false);
+  const isDragging = Boolean(dragState);
 
-  const presentIds = new Set(tasks.map((t) => t.id));
-  const filtered = tasks.filter(
-    (t) => (!t.parentId || !presentIds.has(t.parentId)) && (showCompleted || !t.completed)
-  );
-  const sorted = sortTasks(filtered, sortBy);
   const effectiveGroup: GroupBy =
     groupBy === 'default' && !projectIdForSections ? 'priority' : groupBy;
-  const groups = groupTasks(sorted, effectiveGroup, data, projectIdForSections);
+
+  const groups = useMemo(() => {
+    const presentIds = new Set(tasks.map((t) => t.id));
+    const filtered = tasks.filter(
+      (t) => (!t.parentId || !presentIds.has(t.parentId)) && (showCompleted || !t.completed)
+    );
+    const sorted = sortTasks(filtered, sortBy);
+    return groupTasks(sorted, effectiveGroup, data, projectIdForSections);
+  }, [tasks, showCompleted, sortBy, effectiveGroup, data, projectIdForSections]);
 
   const applyDrop = (task: Task, targetKey: string, sourceKey: string) => {
     const col = groups.find((g) => g.key === targetKey);
@@ -96,8 +99,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
     }
   };
 
+  const applyDropRef = useRef(applyDrop);
+  applyDropRef.current = applyDrop;
+
   useEffect(() => {
-    if (!dragState) return undefined;
+    if (!isDragging) return undefined;
 
     const onMove = (e: PointerEvent) => {
       const cur = dragRef.current;
@@ -131,7 +137,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         suppressClickRef.current = false;
       }, 60);
       if (cur.targetColKey) {
-        applyDrop(cur.task, cur.targetColKey, cur.sourceGroupKey);
+        applyDropRef.current(cur.task, cur.targetColKey, cur.sourceGroupKey);
       }
     };
 
@@ -143,7 +149,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [Boolean(dragState), groups, effectiveGroup]);
+  }, [isDragging]);
 
   const startCardDrag = (e: React.PointerEvent, task: Task, sourceGroupKey: string) => {
     if (e.button !== 0) return;
@@ -244,7 +250,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
             <div className="board-column-cards">
               {col.tasks.map((task) => {
                 const dateMeta = task.dueDate ? getDateBadgeMeta(task.dueDate, task.dueTime) : null;
-                const subs = data.tasks.filter((s) => s.parentId === task.id);
+                const subs = subtasksByParentId.get(task.id) ?? EMPTY_TASKS;
                 const doneSubs = subs.filter((s) => s.completed).length;
                 const isDraggingSource = dragState?.active && dragState.task.id === task.id;
 

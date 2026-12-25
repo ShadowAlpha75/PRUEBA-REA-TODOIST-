@@ -11,12 +11,14 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { usePwa } from '../context/PwaContext';
+import { useToastActions } from '../context/ToastContext';
+import { useUiModalActions, useUiModalState } from '../context/UiModalContext';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { SPRING_UI } from '../lib/physics';
 
 export const PwaStatusBanners: React.FC = () => {
-  const { isOffline, pwaUpdateReady, applyPwaUpdate } = useApp();
+  const { isOffline, pwaUpdateReady, applyPwaUpdate } = usePwa();
 
   return (
     <>
@@ -64,16 +66,10 @@ export const PwaStatusBanners: React.FC = () => {
 };
 
 export const PwaInstallModal: React.FC = () => {
-  const {
-    installModalOpen,
-    setInstallModalOpen,
-    canInstallPwa,
-    isInstalledPwa,
-    isIos,
-    installPwa,
-    pushToast,
-    pushEscapeHandler,
-  } = useApp();
+  const { installModalOpen } = useUiModalState();
+  const { setInstallModalOpen, pushEscapeHandler } = useUiModalActions();
+  const { canInstallPwa, isInstalledPwa, isIos, installPwa } = usePwa();
+  const { pushToast } = useToastActions();
   const cardRef = useRef<HTMLDivElement>(null);
   const [installing, setInstalling] = useState(false);
 

@@ -27,12 +27,15 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useCloudSync } from '../context/CloudSyncContext';
+import { usePwa } from '../context/PwaContext';
+import { useUiModalActions, useUiModalState } from '../context/UiModalContext';
+import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useTodayStr } from '../hooks/useTodayStr';
 import { toLocalDateFromIso } from '../lib/dateUtils';
-import { getActiveProjectIds, getUpcomingTasks } from '../lib/projectUtils';
+import { getUpcomingTasks } from '../lib/projectUtils';
 import { SPRING_UI } from '../lib/physics';
 import type { Project } from '../types/models';
 
@@ -54,25 +57,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
   onOpenProjectModal,
 }) => {
+  const { data, resolvedTheme, activeProjectIds } = useWorkspaceData();
+  const { updateSettings, updateProject, archiveProject, deleteProject } = useWorkspaceActions();
+  const { nav } = useUiModalState();
   const {
-    data,
-    nav,
     setNav,
     openQuickAdd,
     setSearchOpen,
     setCloudModalOpen,
     setSettingsModalOpen,
     setInstallModalOpen,
-    cloudUser,
-    cloudError,
-    updateSettings,
-    updateProject,
-    archiveProject,
-    deleteProject,
     requestConfirm,
-    isInstalledPwa,
-    isOffline,
-  } = useApp();
+  } = useUiModalActions();
+  const { cloudUser, cloudError } = useCloudSync();
+  const { isInstalledPwa, isOffline } = usePwa();
 
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
@@ -119,14 +117,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const todayStr = useTodayStr();
 
   const counts = useMemo(() => {
-    const activeProjectIds = getActiveProjectIds(data.projects);
     const activeProjectTasks = data.tasks.filter((t) => activeProjectIds.has(t.projectId));
     const activeTop = activeProjectTasks.filter((t) => !t.completed && t.parentId === null);
     const inbox = activeTop.filter((t) => t.projectId === 'inbox').length;
     const today = activeTop.filter((t) => t.dueDate && t.dueDate <= todayStr).length;
     const upcoming = getUpcomingTasks(
       activeProjectTasks.filter((t) => t.parentId === null),
-      todayStr,
       false
     ).length;
     const byProject = new Map<string, number>();
@@ -137,7 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       (c) => toLocalDateFromIso(c.completedAt) === todayStr
     ).length;
     return { inbox, today, upcoming, byProject, completedToday };
-  }, [data.projects, data.tasks, data.completions, todayStr]);
+  }, [activeProjectIds, data.tasks, data.completions, todayStr]);
 
   const goalPct =
     data.settings.dailyGoal > 0
@@ -334,11 +330,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const isDark =
-    data.settings.theme === 'dark' ||
-    (data.settings.theme === 'system' &&
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const isDark = resolvedTheme === 'dark';
 
   const initials = (cloudUser?.displayName || data.settings.displayName || 'TD')
     .slice(0, 2)

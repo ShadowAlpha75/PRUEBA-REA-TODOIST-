@@ -42,7 +42,6 @@ export function wouldCreateProjectCycle(
  */
 export function getUpcomingTasks(
   tasks: Task[],
-  _todayStr: string,
   includeCompleted = false
 ): Task[] {
   return tasks.filter(

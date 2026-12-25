@@ -9,7 +9,9 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useToastActions } from '../context/ToastContext';
+import { useUiModalActions } from '../context/UiModalContext';
+import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
 import { useTodayStr } from '../hooks/useTodayStr';
 import {
   addDays,
@@ -23,7 +25,6 @@ import {
   timeToMinutes,
   WEEKDAYS_SHORT_ES,
 } from '../lib/dateUtils';
-import { getActiveProjectIds } from '../lib/projectUtils';
 import {
   nearestSnapPoint,
   project,
@@ -57,7 +58,7 @@ interface PositionedEvent {
   totalCols: number;
 }
 
-function layoutDayEvents(
+export function layoutDayEvents(
   dayTasks: Task[],
   resizePreview: { taskId: string; durationMinutes: number } | null
 ): PositionedEvent[] {
@@ -132,15 +133,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   showCompleted,
   projectIdDefault,
 }) => {
-  const {
-    data,
-    updateTask,
-    toggleCompleteTask,
-    setSelectedTaskId,
-    openQuickAdd,
-    pushToast,
-    pushEscapeHandler,
-  } = useApp();
+  const { activeProjectIds } = useWorkspaceData();
+  const { updateTask, toggleCompleteTask } = useWorkspaceActions();
+  const { setSelectedTaskId, openQuickAdd, pushEscapeHandler } = useUiModalActions();
+  const { pushToast } = useToastActions();
   const todayStr = useTodayStr();
   const prevTodayRef = useRef(todayStr);
 
@@ -166,6 +162,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   } | null>(null);
   const [dragState, setDragState] = useState<CalDragState | null>(null);
   const dragRef = useRef<CalDragState | null>(null);
+  const isDragging = Boolean(dragState);
   const suppressClickRef = useRef(false);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const timeWrapRef = useRef<HTMLDivElement>(null);
@@ -226,8 +223,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return pushEscapeHandler(() => setMonthExpandedDate(null));
   }, [monthExpandedDate, pushEscapeHandler]);
 
-  const activeProjectIds = useMemo(() => getActiveProjectIds(data.projects), [data.projects]);
-
   const presentIds = useMemo(() => new Set(tasks.map((t) => t.id)), [tasks]);
 
   const visibleTasks = useMemo(
@@ -238,11 +233,48 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     [tasks, presentIds, showCompleted]
   );
 
-  const anchorObj = parseLocalDate(anchorDate);
-  const visibleDays =
-    mode === 'day' ? [anchorDate] : mode === 'week' ? getWeekDates(anchorDate) : [];
-  const monthDays =
-    mode === 'month' ? getMonthGridDates(anchorObj.getFullYear(), anchorObj.getMonth()) : [];
+  const anchorObj = useMemo(() => parseLocalDate(anchorDate), [anchorDate]);
+  const visibleDays = useMemo(
+    () => (mode === 'day' ? [anchorDate] : mode === 'week' ? getWeekDates(anchorDate) : []),
+    [mode, anchorDate]
+  );
+  const monthDays = useMemo(
+    () =>
+      mode === 'month' ? getMonthGridDates(anchorObj.getFullYear(), anchorObj.getMonth()) : [],
+    [mode, anchorObj]
+  );
+
+  const allDayByDate = useMemo(() => {
+    const map = new Map<string, Task[]>();
+    for (const dStr of visibleDays) {
+      map.set(
+        dStr,
+        visibleTasks.filter((t) => t.dueDate === dStr && !t.dueTime)
+      );
+    }
+    return map;
+  }, [visibleDays, visibleTasks]);
+
+  const laidOutByDate = useMemo(() => {
+    const map = new Map<string, PositionedEvent[]>();
+    for (const dStr of visibleDays) {
+      const timed = visibleTasks.filter((t) => t.dueDate === dStr && Boolean(t.dueTime));
+      map.set(dStr, layoutDayEvents(timed, resizePreview));
+    }
+    return map;
+  }, [visibleDays, visibleTasks, resizePreview]);
+
+  const dayTasksByDate = useMemo(() => {
+    const map = new Map<string, Task[]>();
+    if (mode !== 'month') return map;
+    for (const t of visibleTasks) {
+      if (!t.dueDate) continue;
+      const list = map.get(t.dueDate);
+      if (list) list.push(t);
+      else map.set(t.dueDate, [t]);
+    }
+    return map;
+  }, [mode, visibleTasks]);
 
   const overdueForPlan = useMemo(
     () => visibleTasks.filter((t) => !t.completed && t.dueDate && t.dueDate < todayStr),
@@ -272,7 +304,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   // Arrastre por Pointer Events en el calendario y panel Planificar
   useEffect(() => {
-    if (!dragState) return undefined;
+    if (!isDragging) return undefined;
 
     const onMove = (e: PointerEvent) => {
       const cur = dragRef.current;
@@ -342,7 +374,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [Boolean(dragState), pushToast, updateTask]);
+  }, [isDragging, pushToast, updateTask]);
 
   const startCalDrag = (e: React.PointerEvent, task: Task) => {
     if (e.button !== 0) return;
@@ -668,7 +700,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div className="calendar-allday-row" style={{ gridTemplateColumns: gridTemplateCols }}>
               <div className="calendar-allday-label">Todo el día</div>
               {visibleDays.map((dStr) => {
-                const allDay = visibleTasks.filter((t) => t.dueDate === dStr && !t.dueTime);
+                const allDay = allDayByDate.get(dStr) ?? [];
                 const key = `allday:${dStr}`;
                 return (
                   <div
@@ -720,8 +752,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </div>
 
               {visibleDays.map((dStr) => {
-                const timed = visibleTasks.filter((t) => t.dueDate === dStr && Boolean(t.dueTime));
-                const laidOut = layoutDayEvents(timed, resizePreview);
+                const laidOut = laidOutByDate.get(dStr) ?? [];
                 return (
                   <div
                     key={dStr}
@@ -840,7 +871,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               {monthDays.map((dStr) => {
                 const dObj = parseLocalDate(dStr);
                 const otherMonth = dObj.getMonth() !== anchorObj.getMonth();
-                const dayTasks = visibleTasks.filter((t) => t.dueDate === dStr);
+                const dayTasks = dayTasksByDate.get(dStr) ?? [];
                 const key = `month:${dStr}`;
                 return (
                   <div

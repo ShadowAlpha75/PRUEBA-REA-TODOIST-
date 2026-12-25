@@ -4,7 +4,10 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -811,6 +814,34 @@ export async function cloudSaveSettings(uid: string, settings: UserSettings): Pr
   }
 }
 
+export type CloudBatchOp =
+  | { type: 'set'; col: CollectionKey; item: { id: string } }
+  | { type: 'delete'; col: CollectionKey; id: string };
+
+export async function cloudBatchWrite(uid: string, ops: CloudBatchOp[]): Promise<void> {
+  if (ops.length === 0) return;
+  const db = getDbOrNull();
+  if (!db) return;
+  try {
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + 400)) {
+        if (op.type === 'set') {
+          batch.set(doc(db, 'users', uid, op.col, op.item.id), stripUndefined(op.item));
+        } else {
+          batch.delete(doc(db, 'users', uid, op.col, op.id));
+        }
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+    }
+    throw err;
+  }
+}
+
 function sanitizeTaskFromCloud(raw: Task): Task {
   const nowIso = new Date().toISOString();
   const attachments = Array.isArray(raw.attachments)
@@ -844,8 +875,16 @@ export async function fetchCloudSnapshot(uid: string): Promise<WorkspaceData | n
         getDocs(collection(db, 'users', uid, 'tasks')),
         getDocs(collection(db, 'users', uid, 'labels')),
         getDocs(collection(db, 'users', uid, 'filters')),
-        getDocs(collection(db, 'users', uid, 'activity')),
-        getDocs(collection(db, 'users', uid, 'completions')),
+        getDocs(
+          query(collection(db, 'users', uid, 'activity'), orderBy('timestamp', 'desc'), limit(400))
+        ),
+        getDocs(
+          query(
+            collection(db, 'users', uid, 'completions'),
+            orderBy('completedAt', 'desc'),
+            limit(2000)
+          )
+        ),
         getDoc(doc(db, 'users', uid, 'settings', 'profile')),
       ]);
 
@@ -1112,6 +1151,7 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
   const db = getDbOrNull();
   if (!db) return () => {};
 
+  const defaultSettings = createSeedData().settings;
   const unsubs: (() => void)[] = [];
   const reportError = (op: OperationType, path: string, err: Error) => {
     if (isPermissionError(err)) {
@@ -1190,11 +1230,11 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
 
   unsubs.push(
     onSnapshot(
-      collection(db, 'users', uid, 'activity'),
+      query(collection(db, 'users', uid, 'activity'), orderBy('timestamp', 'desc'), limit(400)),
       (snap) => {
         const activity = snap.docs
           .map((d) => d.data() as ActivityEvent)
-          .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+          .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
         handlers.onUpdate({ activity });
       },
       (err) => reportError(OperationType.LIST, `users/${uid}/activity`, err)
@@ -1203,7 +1243,11 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
 
   unsubs.push(
     onSnapshot(
-      collection(db, 'users', uid, 'completions'),
+      query(
+        collection(db, 'users', uid, 'completions'),
+        orderBy('completedAt', 'desc'),
+        limit(2000)
+      ),
       (snap) => {
         const completions = snap.docs.map((d) => d.data() as CompletionRecord);
         handlers.onUpdate({ completions });
@@ -1217,7 +1261,9 @@ export function subscribeToCloudWorkspace(uid: string, handlers: CloudListeners)
       doc(db, 'users', uid, 'settings', 'profile'),
       (snap) => {
         if (snap.exists()) {
-          handlers.onUpdate({ settings: snap.data() as UserSettings });
+          handlers.onUpdate({
+            settings: { ...defaultSettings, ...(snap.data() as Partial<UserSettings>) },
+          });
         }
       },
       (err) => reportError(OperationType.GET, `users/${uid}/settings/profile`, err)

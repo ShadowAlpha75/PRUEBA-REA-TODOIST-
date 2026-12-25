@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CalendarClock, CheckCircle2, ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useUiModalActions } from '../context/UiModalContext';
+import { useWorkspaceActions, useWorkspaceData } from '../context/WorkspaceContext';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useTodayStr } from '../hooks/useTodayStr';
 import { addDays } from '../lib/dateUtils';
@@ -50,8 +51,8 @@ export const ListView: React.FC<ListViewProps> = ({
   defaultLabelId = null,
   focusedTaskId = null,
 }) => {
+  const { data, sectionsById } = useWorkspaceData();
   const {
-    data,
     addTask,
     addSection,
     updateSection,
@@ -59,8 +60,8 @@ export const ListView: React.FC<ListViewProps> = ({
     updateTask,
     reorderTask,
     rescheduleOverdueTo,
-    openQuickAdd,
-  } = useApp();
+  } = useWorkspaceActions();
+  const { openQuickAdd } = useUiModalActions();
 
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(new Set());
   const [animatingKeys, setAnimatingKeys] = useState<Set<string>>(new Set());
@@ -74,33 +75,42 @@ export const ListView: React.FC<ListViewProps> = ({
 
   const [dragState, setDragState] = useState<PointerDragState | null>(null);
   const dragRef = useRef<PointerDragState | null>(null);
+  const isDragging = Boolean(dragState);
 
   useClickOutside(rescheduleRef, () => setRescheduleOpen(false), rescheduleOpen);
 
   const todayStr = useTodayStr();
 
-  const presentIds = new Set(tasks.map((t) => t.id));
-  const topTasks = tasks.filter((t) => !t.parentId || !presentIds.has(t.parentId));
-  const activeTasks = topTasks.filter((t) => !t.completed);
-  const completedTasks = topTasks.filter((t) => t.completed);
+  const { overdueTasks, completedTasks, groups, orderedVisibleIds } = useMemo(() => {
+    const presentIds = new Set(tasks.map((t) => t.id));
+    const topTasks = tasks.filter((t) => !t.parentId || !presentIds.has(t.parentId));
+    const activeTasks = topTasks.filter((t) => !t.completed);
+    const completed = topTasks.filter((t) => t.completed);
 
-  const overdueTasks = showOverdueSection
-    ? sortTasks(
-        activeTasks.filter((t) => t.dueDate && t.dueDate < todayStr),
-        sortBy
-      )
-    : [];
+    const overdue = showOverdueSection
+      ? sortTasks(
+          activeTasks.filter((t) => t.dueDate && t.dueDate < todayStr),
+          sortBy
+        )
+      : [];
 
-  const mainTasks = showOverdueSection
-    ? activeTasks.filter((t) => !t.dueDate || t.dueDate >= todayStr)
-    : activeTasks;
+    const mainTasks = showOverdueSection
+      ? activeTasks.filter((t) => !t.dueDate || t.dueDate >= todayStr)
+      : activeTasks;
 
-  const sortedMain = sortTasks(mainTasks, sortBy);
-  const groups = groupTasks(sortedMain, groupBy, data, projectIdForSections);
-  const orderedVisibleIds = [
-    ...overdueTasks.map((t) => t.id),
-    ...groups.flatMap((g) => g.tasks.map((t) => t.id)),
-  ];
+    const sortedMain = sortTasks(mainTasks, sortBy);
+    const grouped = groupTasks(sortedMain, groupBy, data, projectIdForSections);
+    const visibleIds = [
+      ...overdue.map((t) => t.id),
+      ...grouped.flatMap((g) => g.tasks.map((t) => t.id)),
+    ];
+    return {
+      overdueTasks: overdue,
+      completedTasks: completed,
+      groups: grouped,
+      orderedVisibleIds: visibleIds,
+    };
+  }, [tasks, showOverdueSection, todayStr, sortBy, groupBy, data, projectIdForSections]);
 
   const markAnimating = (key: string, active: boolean) => {
     setAnimatingKeys((prev) => {
@@ -124,7 +134,7 @@ export const ListView: React.FC<ListViewProps> = ({
 
   // Arrastre por Pointer Events (reordenado vertical + cambio de sección con umbral 10 px)
   useEffect(() => {
-    if (!dragState) return undefined;
+    if (!isDragging) return undefined;
 
     const onMove = (e: PointerEvent) => {
       const cur = dragRef.current;
@@ -199,9 +209,9 @@ export const ListView: React.FC<ListViewProps> = ({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [Boolean(dragState), groupBy, projectIdForSections, reorderTask, updateTask]);
+  }, [isDragging, groupBy, projectIdForSections, reorderTask, updateTask]);
 
-  const handlePointerDragStart = (e: React.PointerEvent, task: Task) => {
+  const handlePointerDragStart = useCallback((e: React.PointerEvent, task: Task) => {
     if (e.button !== 0) return;
     const rowEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-task-id]');
     const rect = rowEl?.getBoundingClientRect();
@@ -221,7 +231,7 @@ export const ListView: React.FC<ListViewProps> = ({
     };
     dragRef.current = initial;
     setDragState(initial);
-  };
+  }, []);
 
   const handleInlineSubmit = (
     e: React.FormEvent,
@@ -389,7 +399,7 @@ export const ListView: React.FC<ListViewProps> = ({
       {/* Grupos y Secciones */}
       {groups.map((group) => {
         const isSection = group.sectionId !== undefined && group.sectionId !== null;
-        const secObj = isSection ? data.sections.find((s) => s.id === group.sectionId) : null;
+        const secObj = isSection ? sectionsById.get(group.sectionId!) ?? null : null;
         const isCollapsed = secObj ? secObj.collapsed : collapsedKeys.has(group.key);
         const showHeader = Boolean(group.label);
         const isDropSec =
@@ -455,7 +465,7 @@ export const ListView: React.FC<ListViewProps> = ({
                       showProject={showProjectBadge}
                       focused={focusedTaskId === task.id}
                       reorderable={sortBy === 'manual'}
-                    orderedVisibleIds={orderedVisibleIds}
+                      orderedVisibleIds={orderedVisibleIds}
                       dropIndicator={
                         dragState?.active && dragState.targetTaskId === task.id
                           ? dragState.targetPos

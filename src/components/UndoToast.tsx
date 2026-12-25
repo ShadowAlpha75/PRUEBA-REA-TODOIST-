@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
-import { useApp } from '../context/AppContext';
-import type { ToastItem } from '../context/AppContext';
+import { useToastActions, useToastList } from '../context/ToastContext';
+import type { ToastItem } from '../context/ToastContext';
 import { SPRING_UI } from '../lib/physics';
 
 const TOAST_DURATION_MS = 5200;
@@ -67,7 +67,8 @@ const ToastEntry: React.FC<{ toast: ToastItem; onDismiss: (id: string) => void }
 };
 
 export const UndoToast: React.FC = () => {
-  const { toasts, dismissToast } = useApp();
+  const { toasts } = useToastList();
+  const { dismissToast } = useToastActions();
 
   return (
     <div className="toast-container" aria-live="polite">
