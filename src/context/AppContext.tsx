@@ -633,7 +633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...current.settings.googleDrive,
               folderId: res.folderId,
               backupFileId: res.fileId,
-              lastSyncedAt: res.syncedAt,
+              lastSyncAt: res.syncedAt,
             },
           };
           commitData({ ...current, settings: nextSettings });
