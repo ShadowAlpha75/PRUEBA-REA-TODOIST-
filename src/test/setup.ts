@@ -6,7 +6,7 @@ if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
     writable: true,
     configurable: true,
     value: vi.fn((query: string) => ({
-      matches: false,
+      matches: query.includes('prefers-reduced-motion: reduce'),
       media: query,
       onchange: null,
       addListener: vi.fn(),

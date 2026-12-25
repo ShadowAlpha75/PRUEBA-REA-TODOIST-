@@ -29,8 +29,9 @@ vi.mock('../../services/firebase', () => ({
   isAndroidDevice: () => false,
   isInAppBrowser: () => false,
   getAndroidChromeIntentUrl: () => '#',
-  loginWithGooglePopup: vi.fn().mockResolvedValue(null),
-  reauthenticateGooglePopup: vi.fn().mockResolvedValue(null),
+  isEmbeddedFrame: () => false,
+  loginWithGoogle: vi.fn().mockResolvedValue(null),
+  AppCloudError: class AppCloudError extends Error {},
 }));
 
 const DataRenderCounter: React.FC = () => {

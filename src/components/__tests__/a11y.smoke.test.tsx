@@ -27,8 +27,9 @@ vi.mock('../../services/firebase', () => ({
   isAndroidDevice: () => false,
   isInAppBrowser: () => false,
   getAndroidChromeIntentUrl: () => '#',
-  loginWithGooglePopup: vi.fn().mockResolvedValue(null),
-  reauthenticateGooglePopup: vi.fn().mockResolvedValue(null),
+  isEmbeddedFrame: () => false,
+  loginWithGoogle: vi.fn().mockResolvedValue(null),
+  AppCloudError: class AppCloudError extends Error {},
 }));
 
 function hasAccessibleName(el: HTMLElement): boolean {
@@ -110,6 +111,9 @@ describe('a11y smoke y ratios de contraste WCAG 2.2 AA', () => {
     });
     assertA11yInvariants(container);
     fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(container.querySelector('[aria-label="Añadir tarea rápida"]')).toBeNull();
+    });
 
     // SearchModal
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
@@ -118,6 +122,9 @@ describe('a11y smoke y ratios de contraste WCAG 2.2 AA', () => {
     });
     assertA11yInvariants(container);
     fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(container.querySelector('[aria-label="Buscar en Tasks Done"]')).toBeNull();
+    });
 
     // SettingsModal
     const settingsBtn = container.querySelector<HTMLButtonElement>('#btn-open-settings');
@@ -128,6 +135,9 @@ describe('a11y smoke y ratios de contraste WCAG 2.2 AA', () => {
       });
       assertA11yInvariants(container);
       fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => {
+        expect(container.querySelector('[aria-label="Ajustes de Tasks Done"]')).toBeNull();
+      });
     }
   });
 

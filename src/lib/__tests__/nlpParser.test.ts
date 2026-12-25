@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { computeNextRecurrenceDate, parseQuickAddInput } from '../nlpParser';
+import {
+  computeNextRecurrenceDate,
+  parseQuickAddInput,
+  parseSingleDateExpression,
+} from '../nlpParser';
 import { createSeedData } from '../../data/seedData';
 import { isReminderDue, toLocalDateFromIso } from '../dateUtils';
 
@@ -160,8 +164,9 @@ describe('nlpParser', () => {
     const badFeb = parseQuickAddInput('Reunión 31 feb', ctx);
     expect(badFeb.dueDate).toBeNull();
 
-    const enMonth = parseQuickAddInput('Conference september 15', ctx);
+    const enMonth = parseQuickAddInput('Conference 15 september', ctx);
     expect(enMonth.dueDate).toBe('2027-09-15');
+    expect(parseSingleDateExpression('september 15', fixedNow)).toBe('2027-09-15');
 
     const midnight = parseQuickAddInput('Cierre hoy a las 12 de la noche', ctx);
     expect(midnight.dueDate).toBe('2026-12-22');
