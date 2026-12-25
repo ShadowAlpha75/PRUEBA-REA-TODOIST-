@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { act, fireEvent, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppProvider } from '../../context/AppContext';
+import { useCloudSync } from '../../context/CloudSyncContext';
 import { useSelectionActions, useSelectionState } from '../../context/SelectionContext';
 import { useToastActions } from '../../context/ToastContext';
 import { useWorkspaceActions, useWorkspaceData } from '../../context/WorkspaceContext';
@@ -60,8 +61,8 @@ const CrudProbe: React.FC = () => {
     updateProject,
     updateSettings,
     undoLastAction,
-    signOutCloud,
   } = useWorkspaceActions();
+  const { signOutCloud } = useCloudSync();
   const { selectedTaskIds } = useSelectionState();
   const { setSelectionMode, toggleSelectTask } = useSelectionActions();
   const { pushToast } = useToastActions();

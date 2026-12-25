@@ -35,7 +35,7 @@ vi.mock('../../services/firebase', () => ({
 const ReminderProbe: React.FC = () => {
   const { data } = useWorkspaceData();
   const { addTask, updateTask } = useWorkspaceActions();
-  const toasts = useToastList();
+  const { toasts } = useToastList();
   const overdueTask = data.tasks.find((t) => t.title === 'Aviso vencido');
   const shiftTask = data.tasks.find((t) => t.title === 'Aviso móvil');
 
