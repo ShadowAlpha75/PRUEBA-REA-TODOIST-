@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assistFilterFromSpanish,
   evaluateFilterQuery,
+  matchGlob,
   validateFilterQuery,
 } from '../filterEngine';
 import { getUpcomingTasks, wouldCreateProjectCycle } from '../projectUtils';
@@ -109,5 +110,49 @@ describe('filterEngine y utilidades V2', () => {
 
     const a2 = assistFilterFromSpanish('matriz eisenhower', data);
     expect(a2.query).toBe('p1, p2, p3, p4');
+  });
+
+  it('evalúa matchGlob sin ReDoS, operadores fecha/plazo/creado y escapa nombres especiales en assistFilterFromSpanish', () => {
+    const start = Date.now();
+    expect(matchGlob('*a*a*a*a*a*a*a*a*a*a*b', `${'a'.repeat(30)}c`)).toBe(false);
+    expect(Date.now() - start).toBeLessThan(100);
+    expect(matchGlob('lanz*q1', 'Lanzamiento Q1')).toBe(true);
+
+    const beforeDue = evaluateFilterQuery('fecha antes de: hoy', data, fixedNow)[0].tasks;
+    expect(beforeDue.some((t) => t.id === 'task_1')).toBe(true);
+    expect(beforeDue.every((t) => t.dueDate !== null && t.dueDate < '2026-12-22')).toBe(true);
+
+    const withDeadline = evaluateFilterQuery('plazo: mañana', data, fixedNow)[0].tasks;
+    expect(withDeadline.some((t) => t.id === 'task_1')).toBe(true);
+
+    const createdAfter = evaluateFilterQuery('creado despues de: 2026-12-20', data, fixedNow)[0].tasks;
+    expect(createdAfter.every((t) => t.createdAt.slice(0, 10) >= '2026-12-20')).toBe(true);
+
+    const specialData = {
+      ...data,
+      projects: [
+        ...data.projects,
+        {
+          id: 'proj_special',
+          name: 'I+D (Q1 & Q2)',
+          color: '#1d4ed8',
+          icon: 'hash',
+          parentId: null,
+          isFavorite: false,
+          isInbox: false,
+          viewLayout: 'list' as const,
+          sortBy: 'manual' as const,
+          groupBy: 'default' as const,
+          showCompleted: false,
+          order: 99,
+          archived: false,
+          createdAt: fixedNow.toISOString(),
+        },
+      ],
+    };
+    const assisted = assistFilterFromSpanish('urgentes en I+D (Q1 & Q2)', specialData);
+    expect(assisted.query).toContain('\\(');
+    expect(assisted.query).toContain('\\&');
+    expect(validateFilterQuery(assisted.query).valid).toBe(true);
   });
 });

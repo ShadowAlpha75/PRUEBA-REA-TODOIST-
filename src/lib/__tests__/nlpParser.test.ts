@@ -128,4 +128,47 @@ describe('nlpParser', () => {
     expect(isReminderDue('2026-12-22', '10:30', fixedNow)).toBe(false);
     expect(isReminderDue('2026-12-21', '23:59', fixedNow)).toBe(true);
   });
+
+  it('maneja recurrencia semanal con weekday inválido sin bucles infinitos', () => {
+    expect(
+      computeNextRecurrenceDate(
+        '2026-12-22',
+        { frequency: 'weekly', interval: 1, weekday: null as unknown as number, label: 'semanal' },
+        fixedNow
+      )
+    ).toBe('2026-12-29');
+    expect(
+      computeNextRecurrenceDate(
+        '2026-12-22',
+        { frequency: 'weekly', interval: 1, weekday: 7, label: 'semanal' },
+        fixedNow
+      )
+    ).toBe('2026-12-29');
+    expect(
+      computeNextRecurrenceDate(
+        '2026-12-22',
+        { frequency: 'weekly', interval: 1, weekday: -1, label: 'semanal' },
+        fixedNow
+      )
+    ).toBe('2026-12-29');
+  });
+
+  it('rechaza fechas inválidas y soporta meses en inglés, medianoche y Unicode NFD', () => {
+    const badSlash = parseQuickAddInput('Revisar documento 15/20', ctx);
+    expect(badSlash.dueDate).toBeNull();
+
+    const badFeb = parseQuickAddInput('Reunión 31 feb', ctx);
+    expect(badFeb.dueDate).toBeNull();
+
+    const enMonth = parseQuickAddInput('Conference september 15', ctx);
+    expect(enMonth.dueDate).toBe('2027-09-15');
+
+    const midnight = parseQuickAddInput('Cierre hoy a las 12 de la noche', ctx);
+    expect(midnight.dueDate).toBe('2026-12-22');
+    expect(midnight.dueTime).toBe('00:00');
+
+    const nfd = parseQuickAddInput('Comprar leche man\u0303ana', ctx);
+    expect(nfd.dueDate).toBe('2026-12-23');
+    expect(nfd.cleanTitle).toBe('Comprar leche');
+  });
 });
