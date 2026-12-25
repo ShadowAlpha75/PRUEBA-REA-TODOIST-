@@ -1294,6 +1294,9 @@ a:hover {
   box-shadow: var(--shadow-md);
   z-index: 7;
 }
+.cal-dragging .cal-event-block {
+  pointer-events: none;
+}
 .cal-event-row {
   display: flex;
   align-items: center;

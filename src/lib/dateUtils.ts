@@ -53,6 +53,29 @@ export function toDateStr(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+export function buildValidDateStr(
+  year: number,
+  monthIndex: number,
+  day: number
+): string | null {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(monthIndex) ||
+    !Number.isInteger(day) ||
+    monthIndex < 0 ||
+    monthIndex > 11 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const d = new Date(year, monthIndex, day, 0, 0, 0, 0);
+  if (d.getFullYear() !== year || d.getMonth() !== monthIndex || d.getDate() !== day) {
+    return null;
+  }
+  return toDateStr(d);
+}
+
 export function parseLocalDate(dateStr: string): Date {
   const parts = dateStr.split('-').map(Number);
   const y = parts[0] || 2026;
@@ -258,6 +281,9 @@ export function formatDuration(minutes: number): string {
 }
 
 export function generateId(prefix = 'id'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  }
   const rand = Math.random().toString(36).slice(2, 9);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }

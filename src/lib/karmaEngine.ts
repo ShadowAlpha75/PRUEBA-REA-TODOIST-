@@ -15,6 +15,7 @@ import {
   toLocalDateFromIso,
   WEEKDAYS_SHORT_ES,
 } from './dateUtils';
+import { getActiveProjectIds } from './projectUtils';
 
 export interface KarmaLevelDef {
   level: string;
@@ -104,6 +105,19 @@ export function computeCompletionKarmaDelta(usedAdvancedFeature: boolean): numbe
   return 6 + (usedAdvancedFeature ? 2 : 0);
 }
 
+export function isKarmaProtectedDay(settings: UserSettings, now: Date = new Date()): boolean {
+  return !settings.karmaEnabled || settings.vacationMode || settings.daysOff.includes(now.getDay());
+}
+
+export function computeEffectiveCompletionKarmaDelta(
+  settings: UserSettings,
+  usedAdvancedFeature: boolean,
+  now: Date = new Date()
+): number {
+  if (isKarmaProtectedDay(settings, now)) return 0;
+  return computeCompletionKarmaDelta(usedAdvancedFeature);
+}
+
 /**
  * Fuente unificada de completaciones: incluye tareas completadas normales y
  * ocurrencias registradas de tareas recurrentes.
@@ -150,6 +164,7 @@ export function computeProductivityStats(
   now: Date = new Date()
 ): ProductivityStats {
   const today = getTodayStr(now);
+  const activeProjectIds = getActiveProjectIds(data.projects);
   const completions = getEffectiveCompletions(data);
 
   const byDay = new Map<string, CompletionRecord[]>();
@@ -197,36 +212,40 @@ export function computeProductivityStats(
   const completedThisWeek = last4Weeks[last4Weeks.length - 1]?.total ?? 0;
 
   const overduePenaltyCount = data.tasks.filter((t) => {
-    if (t.completed || !t.dueDate) return false;
+    if (t.completed || !t.dueDate || !activeProjectIds.has(t.projectId)) return false;
     return diffCalendarDays(t.dueDate, today) >= 5;
   }).length;
 
-  const { dailyGoal, weeklyGoal, daysOff, vacationMode } = data.settings;
+  const { dailyGoal, weeklyGoal, daysOff, vacationMode, vacationStartedAt } = data.settings;
   const dailyGoalMet = dailyGoal === 0 || completedToday >= dailyGoal;
   const weeklyGoalMet = weeklyGoal === 0 || completedThisWeek >= weeklyGoal;
 
-  // Racha diaria real (puede caer a 0 si el día anterior laborable no alcanzó la meta)
+  // Racha diaria real respetando días libres y fecha de inicio de vacaciones
   let currentDailyStreak = 0;
   if (dailyGoal > 0) {
     let cursor = today;
     for (let i = 0; i < 90; i++) {
       const dow = getDayOfWeek(cursor);
       const count = (byDay.get(cursor) ?? []).length;
-      if (vacationMode || daysOff.includes(dow)) {
-        cursor = addDays(cursor, -1);
-        continue;
-      }
       if (count >= dailyGoal) {
         currentDailyStreak++;
-      } else if (i > 0) {
-        break;
+      } else {
+        const protectedVacationDay =
+          vacationMode && (!vacationStartedAt || cursor >= vacationStartedAt);
+        if (protectedVacationDay || daysOff.includes(dow)) {
+          cursor = addDays(cursor, -1);
+          continue;
+        }
+        if (i > 0) {
+          break;
+        }
       }
       cursor = addDays(cursor, -1);
     }
   }
   const longestDailyStreak = Math.max(currentDailyStreak, data.settings.longestDailyStreak);
 
-  // Racha semanal real calculada sobre semanas consecutivas (lunes a domingo)
+  // Racha semanal real sobre semanas consecutivas (lunes a domingo)
   let currentWeeklyStreak = 0;
   if (weeklyGoal > 0) {
     for (let w = 0; w < 26; w++) {
@@ -238,7 +257,11 @@ export function computeProductivityStats(
       }).length;
       if (count >= weeklyGoal) {
         currentWeeklyStreak++;
-      } else if (w > 0 && !vacationMode) {
+      } else if (w === 0) {
+        continue;
+      } else if (vacationMode && (!vacationStartedAt || weekEnd >= vacationStartedAt)) {
+        continue;
+      } else {
         break;
       }
     }
@@ -376,15 +399,15 @@ export function applyKarmaForEvent(
     const delta =
       exactUndoDelta !== undefined
         ? -Math.abs(exactUndoDelta)
-        : -computeCompletionKarmaDelta(usedAdvancedFeature);
+        : -computeEffectiveCompletionKarmaDelta(settings, usedAdvancedFeature, now);
     return applyKarmaDelta(settings, delta, { completedInc: -1 }, now, true);
   }
   return settings;
 }
 
 /**
- * Penalización diaria idempotente por tareas con 5+ días de retraso (solo si Karma está activo
- * y no es día de descanso ni modo vacaciones).
+ * Penalización diaria idempotente por tareas con 5+ días de retraso en proyectos activos
+ * (solo si Karma está activo y no es día de descanso ni modo vacaciones).
  */
 export function applyDailyOverduePenaltyIfNeeded(
   data: WorkspaceData,
@@ -401,8 +424,13 @@ export function applyDailyOverduePenaltyIfNeeded(
     return { updated: false, settings, penaltyApplied: 0 };
   }
 
+  const activeProjectIds = getActiveProjectIds(data.projects);
   const overdueCount = data.tasks.filter(
-    (t) => !t.completed && t.dueDate && diffCalendarDays(t.dueDate, today) >= 5
+    (t) =>
+      !t.completed &&
+      activeProjectIds.has(t.projectId) &&
+      t.dueDate &&
+      diffCalendarDays(t.dueDate, today) >= 5
   ).length;
   if (overdueCount === 0) {
     return {

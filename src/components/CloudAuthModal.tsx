@@ -75,6 +75,14 @@ export const CloudAuthModal: React.FC = () => {
   }, [cloudUser?.photoURL]);
 
   useEffect(() => {
+    if (cloudModalOpen) {
+      setFormError(null);
+      setErrorCode(null);
+      setShowBrowserFallback(false);
+    }
+  }, [cloudModalOpen]);
+
+  useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);

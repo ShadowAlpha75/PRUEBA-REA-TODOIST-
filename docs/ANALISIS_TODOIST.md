@@ -18,10 +18,10 @@ El presente informe documenta las funcionalidades centrales de **Todoist** extra
 
 Todoist destaca por capturar tareas con mínima fricción mediante un cuadro modal accesible con el atajo global `Q`:
 
-- **Reconocimiento de fechas en lenguaje natural:** expresiones únicas (`hoy`, `mañana`, `viernes`, `próxima semana`, `este fin de semana`, `fin de mes`, `en 5 días`, `27/1`, `2026-12-31`), horas (`16:00`, `9am`, `por la mañana` = 09:00, `por la tarde` = 12:00, `por la noche` = 19:00) y escape manual haciendo clic sobre un token resaltado si forma parte del título (ej. `"Crear reporte mensual"`).
+- **Reconocimiento de fechas en lenguaje natural:** expresiones únicas (`hoy`, `mañana`, `viernes`, `próxima semana`, `este fin de semana`, `fin de mes`, `en 5 días`, `27/1`, `2026-12-31`), horas (`16:00`, `9am`, `por la mañana` = 09:00, `por la tarde` = 16:00, `por la noche` = 20:00) y escape manual haciendo clic sobre un token resaltado si forma parte del título (ej. `"Crear reporte mensual"`).
 - **Fechas recurrentes:** `cada día`, `cada semana`, `cada lunes`, `cada 3 días`, `cada mes`, `cada día laboral`, `cada fin de semana`. Al completar una tarea recurrente, no se archiva definitivamente sino que avanza automáticamente a su siguiente fecha válida.
 - **Plazos (*deadlines*):** fecha límite independiente de la fecha programada de trabajo, indicada con llaves `{28 feb}` o `{2026-12-31}`.
-- **Duración (*time blocking*):** tiempo estimado asignado a la tarea para representarla proporcionalmente en la vista de calendario (ej. `durante 45m`, `1h 30m`).
+- **Duración (*time blocking*):** tiempo estimado asignado a la tarea para representarla proporcionalmente en la vista de calendario (ej. `durante 45m`, `durante 1h 30m` o `[45m]`).
 - **Atajos en línea:**
   - `p1`–`p4`: prioridad.
   - `#Proyecto` (con `\` para espacios): asignación de proyecto.
@@ -163,8 +163,8 @@ En el ecosistema oficial de Todoist, Google Drive se complementa mediante:
 | Prioridades P1–P4 y colores de fecha | Banderas, anillos de checkbox animados y badges con paleta oficial | `src/lib/dateUtils.ts`, `src/components/TaskRow.tsx` |
 | Proyectos, subproyectos, secciones y plantillas | Árbol jerárquico, 18 colores, favoritos y galería de plantillas | `src/components/Sidebar.tsx`, `src/components/ProjectModal.tsx` |
 | Vistas Lista, Tablero Kanban y Calendario | Cambio instantáneo por vista con ordenación, agrupación y drag & drop | `ListView.tsx`, `BoardView.tsx`, `CalendarView.tsx`, `ViewDisplayMenu.tsx` |
-| Time Blocking y panel *Sin fecha* | Grilla horaria 06:00–23:00, redimensionado de duración y bloques en paralelo | `src/components/CalendarView.tsx` |
+| Time Blocking y panel *Sin fecha* | Grilla horaria 00:00–23:00, redimensionado de duración y bloques en paralelo | `src/components/CalendarView.tsx` |
 | Motor de filtros + Filter Assist | Lexer/AST booleano (`&`, `\|`, `!`, `()`, `,`, `*`) + asistente en español | `src/lib/filterEngine.ts`, `src/components/FiltersLabelsView.tsx`, `FilterModal.tsx` |
 | Google Drive y Exportación a Google Sheets | OAuth 2.0 `drive.file`, respaldo JSON bidireccional, export Sheets/CSV con selector de campos y adjuntos en tareas | `src/services/googleDrive.ts`, `src/components/DriveSyncView.tsx` |
 | Productividad, Karma y Reportes | Metas/rachas/vacaciones, 8 niveles, gráficos SVG 7d/4s/Karma, presets y export Markdown | `src/lib/karmaEngine.ts`, `src/components/ReportsProductivityView.tsx` |
-| Sincronización en la nube | Firebase Auth (Google + Email) + Firestore en tiempo real con caché offline + modo local automático y migración en 1 clic | `src/services/firebase.ts`, `src/services/dataRepository.ts`, `src/components/CloudAuthModal.tsx` |
+| Sincronización en la nube | Firebase Auth (Google Sign-In) + Firestore en tiempo real con caché offline + modo local automático y migración en 1 clic | `src/services/firebase.ts`, `src/services/dataRepository.ts`, `src/components/CloudAuthModal.tsx` |

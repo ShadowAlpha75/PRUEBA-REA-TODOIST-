@@ -61,14 +61,19 @@ export function registerServiceWorker(onUpdateReady: () => void): () => void {
       });
   };
 
+  let registeredLoad = false;
   if (document.readyState === 'complete') {
     register();
   } else {
+    registeredLoad = true;
     window.addEventListener('load', register, { once: true });
   }
 
   return () => {
     navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+    if (registeredLoad) {
+      window.removeEventListener('load', register);
+    }
   };
 }
 

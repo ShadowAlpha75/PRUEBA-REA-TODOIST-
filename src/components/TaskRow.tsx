@@ -39,6 +39,7 @@ interface TaskRowProps {
   focused?: boolean;
   dropIndicator?: 'before' | 'after' | null;
   onPointerDragStart?: (e: React.PointerEvent, task: Task) => void;
+  orderedVisibleIds?: string[];
 }
 
 export const TaskRow: React.FC<TaskRowProps> = ({
@@ -48,6 +49,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   focused = false,
   dropIndicator = null,
   onPointerDragStart,
+  orderedVisibleIds,
 }) => {
   const {
     data,
@@ -56,6 +58,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     deleteTask,
     updateTask,
     selectedTaskIds,
+    selectionMode,
     toggleSelectTask,
   } = useApp();
 
@@ -64,13 +67,26 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   const [recurringPulseDate, setRecurringPulseDate] = useState<string | null>(null);
   const [dateMenuOpen, setDateMenuOpen] = useState(false);
   const completeTimerRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const toggleCompleteRef = useRef(toggleCompleteTask);
+  toggleCompleteRef.current = toggleCompleteTask;
+  const taskIdRef = useRef(task.id);
+  taskIdRef.current = task.id;
   const datePopoverRef = useRef<HTMLDivElement>(null);
 
   useClickOutside(datePopoverRef, () => setDateMenuOpen(false), dateMenuOpen);
 
   useEffect(() => {
     return () => {
-      if (completeTimerRef.current) window.clearTimeout(completeTimerRef.current);
+      if (completeTimerRef.current !== null) {
+        window.clearTimeout(completeTimerRef.current);
+        completeTimerRef.current = null;
+        toggleCompleteRef.current(taskIdRef.current);
+      }
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -100,7 +116,10 @@ export const TaskRow: React.FC<TaskRowProps> = ({
         completeTimerRef.current = null;
         toggleCompleteTask(task.id);
         setCompletingVisual(false);
-        window.setTimeout(() => setRecurringPulseDate(null), 900);
+        pulseTimerRef.current = window.setTimeout(() => {
+          pulseTimerRef.current = null;
+          setRecurringPulseDate(null);
+        }, 900);
       }, 420);
       return;
     }
@@ -114,9 +133,9 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   };
 
   const handleRowClick = (e: React.MouseEvent) => {
-    if (e.shiftKey || selectedTaskIds.size > 0) {
+    if (e.shiftKey || selectionMode || selectedTaskIds.size > 0) {
       e.preventDefault();
-      toggleSelectTask(task.id, e.shiftKey);
+      toggleSelectTask(task.id, e.shiftKey, orderedVisibleIds);
       return;
     }
     setSelectedTaskId(task.id);

@@ -29,8 +29,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useClickOutside } from '../hooks/useClickOutside';
-import { getTodayStr, toLocalDateFromIso } from '../lib/dateUtils';
-import { getUpcomingTasks } from '../lib/projectUtils';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useTodayStr } from '../hooks/useTodayStr';
+import { toLocalDateFromIso } from '../lib/dateUtils';
+import { getActiveProjectIds, getUpcomingTasks } from '../lib/projectUtils';
 import { SPRING_UI } from '../lib/physics';
 import type { Project } from '../types/models';
 
@@ -73,27 +75,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } = useApp();
 
   const [projectsExpanded, setProjectsExpanded] = useState(true);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [expandedParents, setExpandedParents] = useState<Set<string>>(
     () => new Set(['proj_work'])
   );
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [isMobile, setIsMobile] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia('(max-width: 860px)').matches;
+    }
+    return window.innerWidth <= 860;
+  });
   const menuRef = useRef<HTMLDivElement>(null);
+  const mobileAsideRef = useRef<HTMLElement>(null);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    if (typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(max-width: 860px)');
+      const onChange = () => setIsMobile(mq.matches);
+      onChange();
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', onChange);
+        return () => mq.removeEventListener('change', onChange);
+      }
+      mq.addListener(onChange);
+      return () => mq.removeListener(onChange);
+    }
+    const onResize = () => setIsMobile(window.innerWidth <= 860);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useFocusTrap(mobileAsideRef, isMobile && mobileOpen);
   useClickOutside(menuRef, () => setMenuProjectId(null), Boolean(menuProjectId));
 
   useEffect(() => {
     setAvatarFailed(false);
   }, [cloudUser?.photoURL]);
 
-  const todayStr = getTodayStr();
+  const todayStr = useTodayStr();
 
   const counts = useMemo(() => {
-    const activeTop = data.tasks.filter((t) => !t.completed && t.parentId === null);
+    const activeProjectIds = getActiveProjectIds(data.projects);
+    const activeProjectTasks = data.tasks.filter((t) => activeProjectIds.has(t.projectId));
+    const activeTop = activeProjectTasks.filter((t) => !t.completed && t.parentId === null);
     const inbox = activeTop.filter((t) => t.projectId === 'inbox').length;
     const today = activeTop.filter((t) => t.dueDate && t.dueDate <= todayStr).length;
     const upcoming = getUpcomingTasks(
-      data.tasks.filter((t) => t.parentId === null),
+      activeProjectTasks.filter((t) => t.parentId === null),
       todayStr,
       false
     ).length;
@@ -105,7 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       (c) => toLocalDateFromIso(c.completedAt) === todayStr
     ).length;
     return { inbox, today, upcoming, byProject, completedToday };
-  }, [data.tasks, data.completions, todayStr]);
+  }, [data.projects, data.tasks, data.completions, todayStr]);
 
   const goalPct =
     data.settings.dailyGoal > 0
@@ -118,6 +150,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const rootProjects = data.projects
     .filter((p) => !p.isInbox && !p.archived && p.parentId === null)
     .sort((a, b) => a.order - b.order);
+  const archivedProjects = data.projects
+    .filter((p) => !p.isInbox && p.archived)
+    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
 
   const favoriteProjects = data.projects.filter((p) => !p.archived && p.isFavorite);
   const favoriteFilters = data.filters.filter((f) => f.isFavorite);
@@ -644,6 +679,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         )}
+
+        {archivedProjects.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <div className="sidebar-section-header">
+              <button
+                type="button"
+                aria-expanded={archivedExpanded}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontWeight: 600,
+                  color: 'var(--text-secondary)',
+                }}
+                onClick={() => setArchivedExpanded((v) => !v)}
+              >
+                {archivedExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                Proyectos archivados ({archivedProjects.length})
+              </button>
+            </div>
+            {archivedExpanded && (
+              <div>
+                {archivedProjects.map((p) => (
+                  <div
+                    key={p.id}
+                    className="nav-row-wrap"
+                    style={{ paddingLeft: 10, paddingRight: 6, gap: 4 }}
+                  >
+                    <span className="nav-item-left" style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-sm)' }}>
+                      <Hash size={14} color={p.color} style={{ flexShrink: 0 }} aria-hidden="true" />
+                      <span className="nav-item-label" style={{ opacity: 0.85 }}>{p.name}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ minHeight: 26, padding: '2px 6px', fontSize: 'var(--text-xs, 12px)' }}
+                      onClick={() => updateProject(p.id, { archived: false })}
+                    >
+                      Restaurar
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      aria-label={`Eliminar ${p.name}`}
+                      title={`Eliminar ${p.name}`}
+                      style={{ color: 'var(--danger)' }}
+                      onClick={() => confirmDeleteProject(p)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="sidebar-footer">
@@ -712,7 +803,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
       <AnimatePresence>
-        {mobileOpen && (
+        {isMobile && mobileOpen && (
           <motion.div
             key="sidebar-backdrop"
             className="sidebar-backdrop"
@@ -725,30 +816,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Drawer móvil animado con motion */}
-      <AnimatePresence>
-        {mobileOpen && (
-          <motion.aside
-            key="sidebar-mobile"
-            className="sidebar mobile-open"
-            aria-label="Navegación móvil"
-            initial={{ x: '-100%' }}
-            animate={{ x: 0 }}
-            exit={{ x: '-100%' }}
-            transition={SPRING_UI}
-          >
-            {innerContent}
-          </motion.aside>
-        )}
-      </AnimatePresence>
-
-      {/* Barra lateral de escritorio */}
-      <aside
-        className={`sidebar desktop-sidebar ${collapsed ? 'collapsed' : ''}`}
-        aria-label="Navegación principal"
-      >
-        {innerContent}
-      </aside>
+      {isMobile ? (
+        <AnimatePresence>
+          {mobileOpen && (
+            <motion.aside
+              ref={mobileAsideRef}
+              key="sidebar-mobile"
+              className="sidebar mobile-open"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Menú de navegación"
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={SPRING_UI}
+            >
+              {innerContent}
+            </motion.aside>
+          )}
+        </AnimatePresence>
+      ) : (
+        <aside
+          className={`sidebar desktop-sidebar ${collapsed ? 'collapsed' : ''}`}
+          aria-label="Navegación principal"
+        >
+          {innerContent}
+        </aside>
+      )}
     </>
   );
 };

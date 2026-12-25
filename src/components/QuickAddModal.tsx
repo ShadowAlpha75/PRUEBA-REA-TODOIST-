@@ -73,22 +73,23 @@ export const QuickAddModal: React.FC = () => {
   const [driveLinkInput, setDriveLinkInput] = useState<string>('');
   const [driveError, setDriveError] = useState<string | null>(null);
   const [activeAcIdx, setActiveAcIdx] = useState(0);
+  const [autocompleteNavigated, setAutocompleteNavigated] = useState(false);
+  const [autocompleteDismissed, setAutocompleteDismissed] = useState(false);
   const [openPicker, setOpenPicker] = useState<
     null | 'date' | 'priority' | 'labels' | 'reminder' | 'drive'
   >(null);
 
   useFocusTrap(cardRef, quickAddOpen);
 
-  useEffect(() => {
-    if (!quickAddOpen) return undefined;
-    return pushEscapeHandler(() => {
-      if (openPicker) {
-        setOpenPicker(null);
-      } else {
-        closeQuickAdd();
-      }
-    });
-  }, [quickAddOpen, openPicker, closeQuickAdd, pushEscapeHandler]);
+  const parsed = useMemo(
+    () =>
+      parseQuickAddInput(
+        input,
+        { projects: data.projects, sections: data.sections, labels: data.labels },
+        escapedIds
+      ),
+    [input, data.projects, data.sections, data.labels, escapedIds]
+  );
 
   const resetForm = (keepDefaults: boolean) => {
     setInput('');
@@ -100,7 +101,7 @@ export const QuickAddModal: React.FC = () => {
     setManualSectionId(keepDefaults ? quickAddDefaults?.sectionId ?? null : manualSectionId);
     setSectionOverridden(false);
     setManualPriority(keepDefaults ? quickAddDefaults?.priority ?? null : null);
-    setManualDate(keepDefaults ? quickAddDefaults?.dueDate ?? null : null);
+    setManualDate(quickAddDefaults?.dueDate ?? null);
     setDateOverridden(false);
     setManualTime(keepDefaults ? quickAddDefaults?.dueTime ?? null : null);
     setTimeOverridden(false);
@@ -115,22 +116,14 @@ export const QuickAddModal: React.FC = () => {
     setDriveLinkInput('');
     setDriveError(null);
     setOpenPicker(null);
+    setAutocompleteNavigated(false);
+    setAutocompleteDismissed(false);
   };
 
   useEffect(() => {
     if (!quickAddOpen) return;
     resetForm(true);
   }, [quickAddOpen, quickAddDefaults]);
-
-  const parsed = useMemo(
-    () =>
-      parseQuickAddInput(
-        input,
-        { projects: data.projects, sections: data.sections, labels: data.labels },
-        escapedIds
-      ),
-    [input, data.projects, data.sections, data.labels, escapedIds]
-  );
 
   const autoEscapeKind = (kind: string) => {
     const matching = parsed.tokens.filter((t) => t.kind === kind).map((t) => t.id);
@@ -162,11 +155,17 @@ export const QuickAddModal: React.FC = () => {
     : parsed.recurrence ?? manualRecurrence;
   const effectiveLabelIds = Array.from(new Set([...manualLabelIds, ...parsed.labelIds]));
 
-  // Autocompletado en vivo para #, / y @ (admite espacios)
+  // Autocompletado en vivo (# y / admiten espacios; @ sin espacios para no tragar fechas/títulos)
   const autocomplete = useMemo<AutocompleteCandidate[]>(() => {
-    if (!quickAddOpen) return [];
+    if (!quickAddOpen || autocompleteDismissed) return [];
     const before = input.slice(0, cursorPos);
-    const match = before.match(/(?:^|\s)([#/@])([^#/@]{0,30})$/);
+    const labelMatch = before.match(/(?:^|\s)@([^#/@\s]{0,30})$/);
+    const projSecMatch = before.match(/(?:^|\s)([#/])([^#/@]{0,30})$/);
+    const match = labelMatch
+      ? (['', '@', labelMatch[1]] as const)
+      : projSecMatch
+        ? ([projSecMatch[0], projSecMatch[1], projSecMatch[2]] as const)
+        : null;
     if (!match) return [];
     const trigger = match[1] as '#' | '/' | '@';
     const rawTerm = match[2];
@@ -229,10 +228,33 @@ export const QuickAddModal: React.FC = () => {
       });
     }
     return existing;
-  }, [quickAddOpen, input, cursorPos, data.projects, data.sections, data.labels, effectiveProjectId]);
+  }, [
+    quickAddOpen,
+    autocompleteDismissed,
+    input,
+    cursorPos,
+    data.projects,
+    data.sections,
+    data.labels,
+    effectiveProjectId,
+  ]);
+
+  useEffect(() => {
+    if (!quickAddOpen) return undefined;
+    return pushEscapeHandler(() => {
+      if (autocomplete.length > 0) {
+        setAutocompleteDismissed(true);
+      } else if (openPicker) {
+        setOpenPicker(null);
+      } else {
+        closeQuickAdd();
+      }
+    });
+  }, [quickAddOpen, autocomplete.length, openPicker, closeQuickAdd, pushEscapeHandler]);
 
   useEffect(() => {
     setActiveAcIdx(0);
+    setAutocompleteNavigated(false);
   }, [autocomplete.length, input]);
 
   const applyAutocomplete = (item: AutocompleteCandidate) => {
@@ -241,11 +263,15 @@ export const QuickAddModal: React.FC = () => {
       const created = addLabel(item.label, '#1d4ed8');
       chosenLabel = created.name;
     }
+    const formattedLabel =
+      item.trigger === '@' ? chosenLabel.replace(/ /g, '\\ ') : chosenLabel;
     const before = input.slice(0, item.startIndex);
     const after = input.slice(item.endIndex);
-    const inserted = `${item.trigger}${chosenLabel} `;
+    const inserted = `${item.trigger}${formattedLabel} `;
     const nextVal = `${before}${inserted}${after.replace(/^\s+/, '')}`;
     setInput(nextVal);
+    setAutocompleteDismissed(false);
+    setAutocompleteNavigated(false);
     const nextPos = before.length + inserted.length;
     setCursorPos(nextPos);
     window.requestAnimationFrame(() => {
@@ -342,17 +368,27 @@ export const QuickAddModal: React.FC = () => {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveAcIdx((i) => (i + 1) % autocomplete.length);
+        setAutocompleteNavigated(true);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         setActiveAcIdx((i) => (i - 1 + autocomplete.length) % autocomplete.length);
+        setAutocompleteNavigated(true);
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Tab') {
         e.preventDefault();
         applyAutocomplete(autocomplete[activeAcIdx]);
         return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        const chosen = autocomplete[activeAcIdx];
+        if (!chosen?.isNew || autocompleteNavigated) {
+          e.preventDefault();
+          applyAutocomplete(chosen);
+          return;
+        }
       }
     }
     if (e.key === 'Enter' && e.shiftKey) {
@@ -397,6 +433,7 @@ export const QuickAddModal: React.FC = () => {
                   value={input}
                   onChange={(e) => {
                     setInput(e.target.value);
+                    setAutocompleteDismissed(false);
                     setCursorPos(e.target.selectionStart ?? e.target.value.length);
                   }}
                   onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
@@ -669,13 +706,42 @@ export const QuickAddModal: React.FC = () => {
                               borderColor: selected ? l.color : undefined,
                               color: selected ? l.color : undefined,
                             }}
-                            onClick={() =>
-                              setManualLabelIds((prev) =>
-                                prev.includes(l.id)
-                                  ? prev.filter((id) => id !== l.id)
-                                  : [...prev, l.id]
-                              )
-                            }
+                            onClick={() => {
+                              const nlpTokenIds = parsed.tokens
+                                .filter(
+                                  (tok) =>
+                                    tok.kind === 'label' &&
+                                    stripAccents(tok.displayLabel.replace(/^@/, '')).toLowerCase() ===
+                                      stripAccents(l.name).toLowerCase()
+                                )
+                                .map((tok) => tok.id);
+                              const fromNlp = parsed.labelIds.includes(l.id);
+                              const fromManual = manualLabelIds.includes(l.id);
+                              if (selected) {
+                                if (fromManual) {
+                                  setManualLabelIds((prev) => prev.filter((id) => id !== l.id));
+                                }
+                                if (fromNlp && nlpTokenIds.length > 0) {
+                                  setEscapedIds((prev) => {
+                                    const next = new Set(prev);
+                                    nlpTokenIds.forEach((tid) => next.add(tid));
+                                    return next;
+                                  });
+                                }
+                              } else {
+                                if (nlpTokenIds.some((tid) => escapedIds.has(tid))) {
+                                  setEscapedIds((prev) => {
+                                    const next = new Set(prev);
+                                    nlpTokenIds.forEach((tid) => next.delete(tid));
+                                    return next;
+                                  });
+                                } else {
+                                  setManualLabelIds((prev) =>
+                                    prev.includes(l.id) ? prev : [...prev, l.id]
+                                  );
+                                }
+                              }
+                            }}
                           >
                             @{l.name}
                           </button>

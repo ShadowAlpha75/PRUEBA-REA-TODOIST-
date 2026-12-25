@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { formatDuration } from '../lib/dateUtils';
 
 const PRESET_MINUTES = [15, 30, 45, 60, 90, 120, 180];
@@ -13,6 +13,12 @@ export const DurationPicker: React.FC<DurationPickerProps> = ({ value, onChange,
   const isCustom = value !== null && !PRESET_MINUTES.includes(value);
   const [customMode, setCustomMode] = useState(isCustom);
   const [customText, setCustomText] = useState(value !== null ? String(value) : '');
+
+  useEffect(() => {
+    const nextIsCustom = value !== null && !PRESET_MINUTES.includes(value);
+    setCustomMode(nextIsCustom);
+    setCustomText(value !== null ? String(value) : '');
+  }, [value]);
 
   const selectValue = customMode || isCustom ? 'custom' : value === null ? '' : String(value);
 

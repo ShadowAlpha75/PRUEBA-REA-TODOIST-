@@ -657,7 +657,13 @@ export const ReportsProductivityView: React.FC<ReportsProductivityViewProps> = (
                 aria-checked={data.settings.vacationMode}
                 aria-label="Modo vacaciones"
                 className="toggle-switch"
-                onClick={() => updateSettings({ vacationMode: !data.settings.vacationMode })}
+                onClick={() => {
+                  const next = !data.settings.vacationMode;
+                  updateSettings({
+                    vacationMode: next,
+                    vacationStartedAt: next ? getTodayStr() : undefined,
+                  });
+                }}
               >
                 <span className="toggle-switch-thumb" />
               </button>

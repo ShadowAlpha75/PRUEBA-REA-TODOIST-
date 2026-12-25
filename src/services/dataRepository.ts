@@ -849,7 +849,16 @@ export async function fetchCloudSnapshot(uid: string): Promise<WorkspaceData | n
         getDoc(doc(db, 'users', uid, 'settings', 'profile')),
       ]);
 
-    if (projSnap.empty && taskSnap.empty) {
+    if (
+      projSnap.empty &&
+      secSnap.empty &&
+      taskSnap.empty &&
+      lblSnap.empty &&
+      fltSnap.empty &&
+      actSnap.empty &&
+      cmpSnap.empty &&
+      !setSnap.exists()
+    ) {
       return null;
     }
 
@@ -873,7 +882,7 @@ export async function fetchCloudSnapshot(uid: string): Promise<WorkspaceData | n
         .sort((a, b) => a.order - b.order),
       activity: actSnap.docs
         .map((d) => d.data() as ActivityEvent)
-        .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1)),
+        .sort((a, b) => b.timestamp.localeCompare(a.timestamp)),
       completions: backfillCompletions(tasks, completions),
       settings: setSnap.exists()
         ? { ...seed.settings, ...(setSnap.data() as Partial<UserSettings>) }
@@ -898,6 +907,8 @@ function mergeById<T extends { id: string }>(local: T[], cloud: T[]): T[] {
 
 /**
  * Fusiona datos locales y de la nube conservando la versión más reciente de cada tarea.
+ * Para proyectos/secciones/etiquetas/filtros/ajustes sin `updatedAt`, la nube prevalece en
+ * colisiones de ID; las entidades exclusivas locales se preservan y Karma/historial se alinean.
  */
 export function mergeWorkspaces(local: WorkspaceData, cloud: WorkspaceData): WorkspaceData {
   const taskMap = new Map<string, Task>();
@@ -909,6 +920,20 @@ export function mergeWorkspaces(local: WorkspaceData, cloud: WorkspaceData): Wor
     }
   }
 
+  const useLocalKarma = local.settings.karmaPoints >= cloud.settings.karmaPoints;
+  const karmaByDate = new Map<string, KarmaDayPoint>();
+  const secondaryHistory = useLocalKarma
+    ? cloud.settings.karmaHistory
+    : local.settings.karmaHistory;
+  const primaryHistory = useLocalKarma
+    ? local.settings.karmaHistory
+    : cloud.settings.karmaHistory;
+  for (const pt of secondaryHistory) karmaByDate.set(pt.date, pt);
+  for (const pt of primaryHistory) karmaByDate.set(pt.date, pt);
+  const mergedKarmaHistory = Array.from(karmaByDate.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-30);
+
   return {
     projects: mergeById(local.projects, cloud.projects),
     sections: mergeById(local.sections, cloud.sections),
@@ -916,12 +941,21 @@ export function mergeWorkspaces(local: WorkspaceData, cloud: WorkspaceData): Wor
     labels: mergeById(local.labels, cloud.labels),
     filters: mergeById(local.filters, cloud.filters),
     activity: mergeById(local.activity, cloud.activity)
-      .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1))
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
       .slice(0, 400),
     completions: mergeById(local.completions, cloud.completions),
     settings: {
       ...cloud.settings,
-      karmaPoints: Math.max(local.settings.karmaPoints, cloud.settings.karmaPoints),
+      karmaPoints: useLocalKarma ? local.settings.karmaPoints : cloud.settings.karmaPoints,
+      karmaHistory: mergedKarmaHistory,
+      longestDailyStreak: Math.max(
+        local.settings.longestDailyStreak,
+        cloud.settings.longestDailyStreak
+      ),
+      longestWeeklyStreak: Math.max(
+        local.settings.longestWeeklyStreak,
+        cloud.settings.longestWeeklyStreak
+      ),
     },
   };
 }

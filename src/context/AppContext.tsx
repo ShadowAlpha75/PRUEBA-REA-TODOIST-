@@ -10,7 +10,6 @@ import React, {
 import type { User } from 'firebase/auth';
 import type {
   ActivityEvent,
-  CompletionRecord,
   CustomFilter,
   DriveAttachment,
   Label,
@@ -29,17 +28,21 @@ import {
   generateId,
   getTodayStr,
   isReminderDue,
-  toLocalDateFromIso,
 } from '../lib/dateUtils';
-import { computeNextRecurrenceDate } from '../lib/nlpParser';
 import {
   applyDailyOverduePenaltyIfNeeded,
   applyKarmaDelta,
   applyKarmaForEvent,
   clampGoal,
-  computeCompletionKarmaDelta,
+  computeEffectiveCompletionKarmaDelta,
 } from '../lib/karmaEngine';
 import { getDescendantProjectIds, wouldCreateProjectCycle } from '../lib/projectUtils';
+import { getDescendantTaskIds } from '../lib/taskUtils';
+import {
+  applyCompleteTasksTransition,
+  recomputeGoalReachedForDay,
+  shiftUnnotifiedReminders,
+} from '../lib/workspaceTransitions';
 import { playSubtleCompletionFeedback } from '../lib/physics';
 import {
   applyPwaUpdate as triggerPwaUpdate,
@@ -80,6 +83,7 @@ import {
 import {
   revokeDriveAccessToken,
   setDriveUnauthorizedHandler,
+  uploadBackupToDrive,
 } from '../services/googleDrive';
 import type { CollectionKey } from '../services/dataRepository';
 
@@ -146,7 +150,9 @@ export interface AppContextValue {
 
   // Selección por lotes
   selectedTaskIds: Set<string>;
-  toggleSelectTask: (taskId: string, shiftKey?: boolean) => void;
+  selectionMode: boolean;
+  setSelectionMode: (value: boolean | ((prev: boolean) => boolean)) => void;
+  toggleSelectTask: (taskId: string, shiftKey?: boolean, orderedVisibleIds?: string[]) => void;
   clearSelection: () => void;
   batchUpdateTasks: (patch: Partial<Task>) => void;
   batchCompleteTasks: () => void;
@@ -269,6 +275,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [nav, setNav] = useState<NavTarget>({ kind: 'today' });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set());
+  const [selectionMode, setSelectionModeState] = useState(false);
 
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddDefaults, setQuickAddDefaults] = useState<Partial<CreateTaskPayload> | null>(null);
@@ -310,11 +317,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const unsubCloudRef = useRef<(() => void) | null>(null);
   const cloudSyncReadyRef = useRef(false);
   const skipNextLocalSaveRef = useRef(false);
-  const overduePenaltyCheckedRef = useRef(false);
+  const lastPenaltyDayRef = useRef<string | null>(null);
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const autoBackupTimerRef = useRef<number | null>(null);
+  const autoBackupInitRef = useRef(false);
 
   const commitData = useCallback((next: WorkspaceData) => {
     dataRef.current = next;
     setData(next);
+  }, []);
+
+  const setSelectionMode = useCallback((value: boolean | ((prev: boolean) => boolean)) => {
+    setSelectionModeState((prev) => {
+      const next = typeof value === 'function' ? value(prev) : value;
+      if (!next) {
+        setSelectedTaskIds(new Set());
+        lastSelectedIdRef.current = null;
+      }
+      return next;
+    });
   }, []);
 
   // Persistir copia local instantánea (saltar durante limpieza explícita de cierre de sesión)
@@ -329,6 +350,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Limpiar selección si cambia la vista principal
   useEffect(() => {
     setSelectedTaskIds(new Set());
+    setSelectionModeState(false);
+    lastSelectedIdRef.current = null;
   }, [nav]);
 
   // Aplicar tema claro/oscuro/sistema en <html>
@@ -553,19 +576,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Aplicar penalización diaria idempotente por tareas con 5+ días de retraso
-  useEffect(() => {
-    if (overduePenaltyCheckedRef.current) return;
-    overduePenaltyCheckedRef.current = true;
-    const res = applyDailyOverduePenaltyIfNeeded(dataRef.current);
-    if (res.updated) {
-      commitData({ ...dataRef.current, settings: res.settings });
-      syncSettings(res.settings, false);
-      if (res.penaltyApplied > 0) {
-        pushToast(`Karma ajustado (-${res.penaltyApplied}) por tareas con 5 o más días de retraso`);
+  const runOverduePenaltyCheck = useCallback(
+    (force = false) => {
+      const today = getTodayStr();
+      if (!force && lastPenaltyDayRef.current === today) return;
+      lastPenaltyDayRef.current = today;
+      const res = applyDailyOverduePenaltyIfNeeded(dataRef.current);
+      if (res.updated) {
+        commitData({ ...dataRef.current, settings: res.settings });
+        syncSettings(res.settings, false);
+        if (res.penaltyApplied > 0) {
+          pushToast(`Karma ajustado (-${res.penaltyApplied}) por tareas con 5 o más días de retraso`);
+        }
       }
+    },
+    [commitData, pushToast, syncSettings]
+  );
+
+  // Aplicar penalización diaria idempotente al montar y al volver a la pestaña en un día nuevo
+  useEffect(() => {
+    runOverduePenaltyCheck();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runOverduePenaltyCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [runOverduePenaltyCheck]);
+
+  // Copia de seguridad automática con debounce en Google Drive cuando autoBackup está activo
+  useEffect(() => {
+    if (!driveToken || !data.settings.googleDrive.autoBackup) {
+      autoBackupInitRef.current = false;
+      if (autoBackupTimerRef.current) {
+        window.clearTimeout(autoBackupTimerRef.current);
+        autoBackupTimerRef.current = null;
+      }
+      return undefined;
     }
-  }, [commitData, pushToast, syncSettings]);
+    if (!autoBackupInitRef.current) {
+      autoBackupInitRef.current = true;
+      return undefined;
+    }
+    if (autoBackupTimerRef.current) {
+      window.clearTimeout(autoBackupTimerRef.current);
+    }
+    autoBackupTimerRef.current = window.setTimeout(() => {
+      autoBackupTimerRef.current = null;
+      void uploadBackupToDrive(driveToken, dataRef.current)
+        .then((res) => {
+          const current = dataRef.current;
+          const nextSettings: UserSettings = {
+            ...current.settings,
+            googleDrive: {
+              ...current.settings.googleDrive,
+              folderId: res.folderId,
+              backupFileId: res.fileId,
+              lastSyncedAt: res.syncedAt,
+            },
+          };
+          commitData({ ...current, settings: nextSettings });
+          syncSettings(nextSettings, false);
+        })
+        .catch(() => {
+          // Errores 401 ya son gestionados por setDriveUnauthorizedHandler
+        });
+    }, 3000);
+    return () => {
+      if (autoBackupTimerRef.current) {
+        window.clearTimeout(autoBackupTimerRef.current);
+        autoBackupTimerRef.current = null;
+      }
+    };
+  }, [
+    driveToken,
+    data.settings.googleDrive.autoBackup,
+    data.tasks,
+    data.projects,
+    data.sections,
+    data.labels,
+    data.filters,
+    commitData,
+    syncSettings,
+  ]);
 
   const stopCloudSubscription = useCallback(() => {
     if (unsubCloudRef.current) {
@@ -660,6 +754,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setPendingCloudMerge(null);
             startCloudSubscription(user.uid);
             cloudSyncReadyRef.current = true;
+            runOverduePenaltyCheck(true);
             setCloudSyncing(false);
             pushToast('Cuenta de Google conectada. Tus datos están sincronizados.');
             return;
@@ -672,6 +767,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setPendingCloudMerge(null);
             startCloudSubscription(user.uid);
             cloudSyncReadyRef.current = true;
+            runOverduePenaltyCheck(true);
             setCloudSyncing(false);
             pushToast('Datos sincronizados desde tu cuenta de Google.');
           } else {
@@ -694,7 +790,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubAuth();
       stopCloudSubscription();
     };
-  }, [clearUndoStack, commitData, firebaseConfigured, pushToast, startCloudSubscription, stopCloudSubscription]);
+  }, [clearUndoStack, commitData, firebaseConfigured, pushToast, runOverduePenaltyCheck, startCloudSubscription, stopCloudSubscription]);
 
   const resolveCloudMerge = useCallback(
     async (choice: 'merge' | 'cloud' | 'local') => {
@@ -725,13 +821,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingCloudMerge(null);
         startCloudSubscription(pending.uid);
         cloudSyncReadyRef.current = true;
+        runOverduePenaltyCheck(true);
       } catch (err) {
         setCloudError(err instanceof Error ? err.message : 'No se pudo sincronizar la fusión.');
       } finally {
         setCloudSyncing(false);
       }
     },
-    [clearUndoStack, commitData, pendingCloudMerge, pushToast, startCloudSubscription, stopCloudSubscription]
+    [clearUndoStack, commitData, pendingCloudMerge, pushToast, runOverduePenaltyCheck, startCloudSubscription, stopCloudSubscription]
   );
 
   const logActivity = useCallback(
@@ -841,21 +938,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setQuickAddDefaults(null);
   }, []);
 
-  const toggleSelectTask = useCallback((taskId: string, shiftKey = false) => {
-    setSelectedTaskIds((prev) => {
-      const next = new Set(prev);
-      if (!shiftKey && prev.size === 0) {
-        next.add(taskId);
+  const toggleSelectTask = useCallback(
+    (taskId: string, shiftKey = false, orderedVisibleIds?: string[]) => {
+      setSelectedTaskIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastSelectedIdRef.current && orderedVisibleIds && orderedVisibleIds.length > 0) {
+          const fromIdx = orderedVisibleIds.indexOf(lastSelectedIdRef.current);
+          const toIdx = orderedVisibleIds.indexOf(taskId);
+          if (fromIdx >= 0 && toIdx >= 0) {
+            const [start, end] = fromIdx < toIdx ? [fromIdx, toIdx] : [toIdx, fromIdx];
+            for (let i = start; i <= end; i++) {
+              next.add(orderedVisibleIds[i]);
+            }
+            lastSelectedIdRef.current = taskId;
+            return next;
+          }
+        }
+        if (next.has(taskId)) next.delete(taskId);
+        else next.add(taskId);
+        lastSelectedIdRef.current = taskId;
         return next;
-      }
-      if (next.has(taskId)) next.delete(taskId);
-      else next.add(taskId);
-      return next;
-    });
-  }, []);
+      });
+    },
+    []
+  );
 
   const clearSelection = useCallback(() => {
     setSelectedTaskIds(new Set());
+    setSelectionModeState(false);
+    lastSelectedIdRef.current = null;
   }, []);
 
   const addLabel = useCallback(
@@ -952,7 +1063,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateTask = useCallback(
     (taskId: string, patch: Partial<Task>, logEdit = false) => {
-      const existing = dataRef.current.tasks.find((t) => t.id === taskId);
+      const current = dataRef.current;
+      const existing = current.tasks.find((t) => t.id === taskId);
       if (!existing) return;
 
       const safePatch: Partial<Task> = { ...patch };
@@ -979,38 +1091,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         safePatch.comments = safePatch.comments.slice(0, 200);
       }
 
-      // Si cambia la fecha de vencimiento, trasladar recordatorios aún no notificados
-      let nextReminders = safePatch.reminders ?? existing.reminders;
-      if (
-        safePatch.dueDate !== undefined &&
-        safePatch.dueDate !== null &&
-        safePatch.dueDate !== existing.dueDate &&
-        safePatch.reminders === undefined &&
-        existing.reminders.length > 0
-      ) {
-        nextReminders = existing.reminders.map((r) =>
-          !r.notified && (!existing.dueDate || r.date === existing.dueDate)
-            ? { ...r, date: safePatch.dueDate as string }
-            : r
-        );
+      const nowIso = new Date().toISOString();
+      const projectChanged =
+        safePatch.projectId !== undefined && safePatch.projectId !== existing.projectId;
+      let nextParentId = safePatch.parentId !== undefined ? safePatch.parentId : existing.parentId;
+      if (projectChanged && nextParentId) {
+        const parentTask = current.tasks.find((t) => t.id === nextParentId);
+        if (parentTask && parentTask.projectId !== safePatch.projectId) {
+          nextParentId = null;
+        }
       }
+
+      const nextReminders =
+        safePatch.reminders !== undefined
+          ? safePatch.reminders
+          : safePatch.dueDate !== undefined
+            ? shiftUnnotifiedReminders(existing, safePatch.dueDate)
+            : existing.reminders;
 
       const updated: Task = {
         ...existing,
         ...safePatch,
+        parentId: nextParentId,
         reminders: nextReminders,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
-      setData((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
-      }));
+
+      const descendantIds = projectChanged
+        ? getDescendantTaskIds([taskId], current.tasks)
+        : new Set<string>();
+      const movedDescendants: Task[] = [];
+      const nextTasks = current.tasks.map((t) => {
+        if (t.id === taskId) return updated;
+        if (projectChanged && descendantIds.has(t.id)) {
+          const nextDesc: Task = {
+            ...t,
+            projectId: safePatch.projectId as string,
+            sectionId: null,
+            updatedAt: nowIso,
+          };
+          movedDescendants.push(nextDesc);
+          return nextDesc;
+        }
+        return t;
+      });
+
+      commitData({ ...current, tasks: nextTasks });
       syncUpsert('tasks', updated);
+      movedDescendants.forEach((d) => syncUpsert('tasks', d));
       if (logEdit) {
         logActivity('task_edited', updated);
       }
     },
-    [logActivity, pushToast, syncUpsert]
+    [commitData, logActivity, pushToast, syncUpsert]
   );
 
   const reorderTask = useCallback(
@@ -1026,6 +1159,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const target = all.find((t) => t.id === targetTaskId);
       if (!dragged || !target) return;
 
+      const nowIso = new Date().toISOString();
       const sorted = [...all].sort((a, b) => a.order - b.order).filter((t) => t.id !== taskId);
       const targetIdx = sorted.findIndex((t) => t.id === targetTaskId);
       if (targetIdx < 0) return;
@@ -1034,14 +1168,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const movedTask: Task = {
         ...dragged,
         ...(patch ?? {}),
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
       sorted.splice(insertIdx, 0, movedTask);
 
       const changed: Task[] = [];
       const reindexed = sorted.map((t, idx) => {
         if (t.id === taskId || t.order !== idx) {
-          const next = { ...t, order: idx };
+          const next = { ...t, order: idx, updatedAt: nowIso };
           changed.push(next);
           return next;
         }
@@ -1054,274 +1188,128 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [syncUpsert]
   );
 
-  const checkGoalReachedAndUpdate = useCallback(
-    (completedAtIso: string, dailyGoal: number, settingsNow: UserSettings) => {
-      const today = toLocalDateFromIso(completedAtIso);
-      const doneTodayCount =
-        dataRef.current.completions.filter((c) => toLocalDateFromIso(c.completedAt) === today)
-          .length + 1;
-      const reached = dailyGoal > 0 && doneTodayCount >= dailyGoal;
-      return {
-        settings: applyKarmaDelta(settingsNow, 0, { goalReached: reached }, new Date(), true),
-        celebrate: settingsNow.celebrationsEnabled && dailyGoal > 0 && doneTodayCount === dailyGoal,
-        doneTodayCount,
-      };
-    },
-    []
-  );
-
   const toggleCompleteTask = useCallback(
     (taskId: string) => {
-      const existing = dataRef.current.tasks.find((t) => t.id === taskId);
+      const current = dataRef.current;
+      const existing = current.tasks.find((t) => t.id === taskId);
       if (!existing) return;
 
       const now = new Date();
       const nowIso = now.toISOString();
-      const { soundEnabled, hapticsEnabled, dailyGoal } = dataRef.current.settings;
+      const { soundEnabled, hapticsEnabled, dailyGoal } = current.settings;
 
-      // Tarea recurrente: avanzar fecha, desplazar recordatorios, reiniciar subtareas y registrar CompletionRecord
-      if (!existing.completed && existing.recurrence) {
+      if (!existing.completed) {
+        const res = applyCompleteTasksTransition(current, [taskId], now);
+        if (!res) return;
         playSubtleCompletionFeedback(soundEnabled, hapticsEnabled);
-        const nextDate = computeNextRecurrenceDate(existing.dueDate, existing.recurrence);
-        const prevTaskSnapshot: Task = {
-          ...existing,
-          reminders: existing.reminders.map((r) => ({ ...r })),
-        };
-        const completedSubtasks = dataRef.current.tasks.filter(
-          (t) => t.parentId === existing.id && t.completed
-        );
-        const prevSubtaskSnapshots = completedSubtasks.map((s) => ({ ...s }));
-        const resetSubtasks = completedSubtasks.map((s) => ({
-          ...s,
-          completed: false,
-          completedAt: null,
-          updatedAt: nowIso,
-        }));
-        const resetIds = new Set(resetSubtasks.map((s) => s.id));
+        commitData(res.nextData);
+        syncSettings(res.nextData.settings);
+        res.updatedTasks.forEach((t) => syncUpsert('tasks', t));
+        res.resetSubtasks.forEach((s) => syncUpsert('tasks', s));
+        res.addedCompletions.forEach((c) => syncUpsert('completions', c));
+        res.addedActivities.forEach((a) => syncUpsert('activity', a));
 
-        const nextReminders = existing.reminders.map((r) => ({
-          ...r,
-          date: nextDate,
-          notified: false,
-        }));
-        const updatedTask: Task = {
-          ...existing,
-          dueDate: nextDate,
-          reminders: nextReminders,
-          updatedAt: nowIso,
-        };
-
-        const karmaDelta = computeCompletionKarmaDelta(true);
-        const compRec: CompletionRecord = {
-          id: generateId('cmp'),
-          taskId: existing.id,
-          projectId: existing.projectId,
-          completedAt: nowIso,
-          karmaDelta,
-          isRecurring: true,
-        };
-
-        const proj = dataRef.current.projects.find((p) => p.id === existing.projectId);
-        const actEvent: ActivityEvent = {
-          id: generateId('act'),
-          type: 'task_completed',
-          taskId: existing.id,
-          taskTitle: existing.title,
-          projectId: existing.projectId,
-          projectName: proj?.name ?? 'Buzón',
-          details: `Reprogramada para ${nextDate}`,
-          timestamp: nowIso,
-        };
-
-        const withKarma = applyKarmaDelta(
-          dataRef.current.settings,
-          karmaDelta,
-          { completedInc: 1, advancedInc: 1 },
-          now
-        );
-        const goalRes = checkGoalReachedAndUpdate(nowIso, dailyGoal, withKarma);
-
-        setData((prev) => ({
-          ...prev,
-          tasks: prev.tasks.map((t) => {
-            if (t.id === taskId) return updatedTask;
-            if (resetIds.has(t.id)) {
-              return resetSubtasks.find((s) => s.id === t.id) ?? t;
-            }
-            return t;
-          }),
-          completions: [...prev.completions, compRec],
-          activity: [actEvent, ...prev.activity].slice(0, 400),
-          settings: goalRes.settings,
-        }));
-
-        syncSettings(goalRes.settings);
-        syncUpsert('tasks', updatedTask);
-        resetSubtasks.forEach((s) => syncUpsert('tasks', s));
-        syncUpsert('completions', compRec);
-        syncUpsert('activity', actEvent);
-        if (goalRes.celebrate) {
-          pushToast(`Meta diaria alcanzada (${goalRes.doneTodayCount}/${dailyGoal}). Buen trabajo.`);
+        if (res.celebrate) {
+          pushToast(`Meta diaria alcanzada (${res.doneTodayCount}/${dailyGoal}). Buen trabajo.`);
         }
 
         const undoFn = pushUndo(`completar "${existing.title}"`, () => {
-          const subMap = new Map(prevSubtaskSnapshots.map((s) => [s.id, s]));
-          const current = dataRef.current;
-          const revertedSettings = applyKarmaDelta(
-            current.settings,
-            -karmaDelta,
-            { completedInc: -1, advancedInc: -1 },
-            now,
-            true
-          );
+          const snapMap = new Map(res.prevTaskSnapshots.map((t) => [t.id, t]));
+          const subMap = new Map(res.prevSubtaskSnapshots.map((s) => [s.id, s]));
+          const cmpIds = new Set(res.addedCompletions.map((c) => c.id));
+          const actIds = new Set(res.addedActivities.map((a) => a.id));
+          const latest = dataRef.current;
+          const nextCompletions = latest.completions.filter((c) => !cmpIds.has(c.id));
+          const withKarma =
+            res.totalKarmaDelta !== 0 || res.advancedCount !== 0
+              ? applyKarmaDelta(
+                  latest.settings,
+                  -res.totalKarmaDelta,
+                  { completedInc: -res.addedCompletions.length, advancedInc: -res.advancedCount },
+                  now,
+                  true
+                )
+              : latest.settings;
+          const revertedSettings = recomputeGoalReachedForDay(withKarma, nextCompletions, now).settings;
+
           commitData({
-            ...current,
-            tasks: current.tasks.map((t) => {
-              if (t.id === taskId) return prevTaskSnapshot;
-              return subMap.get(t.id) ?? t;
-            }),
-            completions: current.completions.filter((c) => c.id !== compRec.id),
-            activity: current.activity.filter((a) => a.id !== actEvent.id),
+            ...latest,
+            tasks: latest.tasks.map((t) => snapMap.get(t.id) ?? subMap.get(t.id) ?? t),
+            completions: nextCompletions,
+            activity: latest.activity.filter((a) => !actIds.has(a.id)),
             settings: revertedSettings,
           });
           syncSettings(revertedSettings);
-          syncUpsert('tasks', prevTaskSnapshot);
-          prevSubtaskSnapshots.forEach((s) => syncUpsert('tasks', s));
-          syncDelete('completions', compRec.id);
-          syncDelete('activity', actEvent.id);
+          res.prevTaskSnapshots.forEach((t) => syncUpsert('tasks', t));
+          res.prevSubtaskSnapshots.forEach((s) => syncUpsert('tasks', s));
+          res.addedCompletions.forEach((c) => syncDelete('completions', c.id));
+          res.addedActivities.forEach((a) => syncDelete('activity', a.id));
         });
 
-        pushToast(`Completada. Siguiente vez: ${nextDate}`, 'Deshacer', undoFn);
+        const nextDate = res.recurringNextDates.get(taskId);
+        pushToast(
+          nextDate ? `Completada. Siguiente vez: ${nextDate}` : '1 tarea completada',
+          'Deshacer',
+          undoFn
+        );
         return;
       }
 
-      const completing = !existing.completed;
-      if (completing) {
-        playSubtleCompletionFeedback(soundEnabled, hapticsEnabled);
-      }
-
+      // Reabrir tarea manualmente: revertir el último CompletionRecord exacto y recalcular meta diaria
       const updated: Task = {
         ...existing,
-        completed: completing,
-        completedAt: completing ? nowIso : null,
+        completed: false,
+        completedAt: null,
         updatedAt: nowIso,
       };
+      const lastRecord = [...current.completions]
+        .reverse()
+        .find((c) => c.taskId === taskId);
+      const exactUndoDelta =
+        lastRecord?.karmaDelta ??
+        computeEffectiveCompletionKarmaDelta(current.settings, false, now);
+      const nextCompletions = lastRecord
+        ? current.completions.filter((c) => c.id !== lastRecord.id)
+        : current.completions;
+      const proj = current.projects.find((p) => p.id === updated.projectId);
+      const event: ActivityEvent = {
+        id: generateId('act'),
+        type: 'task_uncompleted',
+        taskId: updated.id,
+        taskTitle: updated.title.slice(0, 500),
+        projectId: updated.projectId,
+        projectName: (proj?.name ?? 'Buzón').slice(0, 120),
+        timestamp: nowIso,
+      };
+      const withKarma =
+        exactUndoDelta !== 0
+          ? applyKarmaForEvent(current.settings, 'task_uncompleted', false, now, exactUndoDelta)
+          : current.settings;
+      const nextSettings = recomputeGoalReachedForDay(withKarma, nextCompletions, now).settings;
 
-      const usedAdvanced =
-        completing && (existing.labelIds.length > 0 || Boolean(existing.deadline));
-      const karmaDelta = completing ? computeCompletionKarmaDelta(usedAdvanced) : 0;
-
-      if (completing) {
-        const compRec: CompletionRecord = {
-          id: generateId('cmp'),
-          taskId: existing.id,
-          projectId: existing.projectId,
-          completedAt: nowIso,
-          karmaDelta,
-          isRecurring: false,
-        };
-        const proj = dataRef.current.projects.find((p) => p.id === existing.projectId);
-        const actEvent: ActivityEvent = {
-          id: generateId('act'),
-          type: 'task_completed',
-          taskId: existing.id,
-          taskTitle: existing.title,
-          projectId: existing.projectId,
-          projectName: proj?.name ?? 'Buzón',
-          timestamp: nowIso,
-        };
-
-        const withKarma = applyKarmaDelta(
-          dataRef.current.settings,
-          karmaDelta,
-          { completedInc: 1, advancedInc: usedAdvanced ? 1 : 0 },
-          now
-        );
-        const goalRes = checkGoalReachedAndUpdate(nowIso, dailyGoal, withKarma);
-
-        setData((prev) => ({
-          ...prev,
-          tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
-          completions: [...prev.completions, compRec],
-          activity: [actEvent, ...prev.activity].slice(0, 400),
-          settings: goalRes.settings,
-        }));
-
-        syncSettings(goalRes.settings);
-        syncUpsert('tasks', updated);
-        syncUpsert('completions', compRec);
-        syncUpsert('activity', actEvent);
-        if (goalRes.celebrate) {
-          pushToast(`Meta diaria alcanzada (${goalRes.doneTodayCount}/${dailyGoal}). Buen trabajo.`);
-        }
-
-        const undoFn = pushUndo(`completar "${existing.title}"`, () => {
-          const reverted: Task = {
-            ...updated,
-            completed: false,
-            completedAt: null,
-            updatedAt: new Date().toISOString(),
-          };
-          const revertedSettings = applyKarmaDelta(
-            dataRef.current.settings,
-            -karmaDelta,
-            { completedInc: -1, advancedInc: usedAdvanced ? -1 : 0 },
-            now,
-            true
-          );
-          setData((prev) => ({
-            ...prev,
-            tasks: prev.tasks.map((t) => (t.id === taskId ? reverted : t)),
-            completions: prev.completions.filter((c) => c.id !== compRec.id),
-            activity: prev.activity.filter((a) => a.id !== actEvent.id),
-            settings: revertedSettings,
-          }));
-          syncSettings(revertedSettings);
-          syncUpsert('tasks', reverted);
-          syncDelete('completions', compRec.id);
-          syncDelete('activity', actEvent.id);
-        });
-
-        pushToast('1 tarea completada', 'Deshacer', undoFn);
-      } else {
-        // Reabrir tarea manualmente: revertir el último CompletionRecord exacto
-        const lastRecord = [...dataRef.current.completions]
-          .reverse()
-          .find((c) => c.taskId === taskId);
-        const exactUndoDelta = lastRecord?.karmaDelta ?? computeCompletionKarmaDelta(false);
-
-        setData((prev) => ({
-          ...prev,
-          tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
-          completions: lastRecord
-            ? prev.completions.filter((c) => c.id !== lastRecord.id)
-            : prev.completions,
-        }));
-        syncUpsert('tasks', updated);
-        if (lastRecord) syncDelete('completions', lastRecord.id);
-        logActivity('task_uncompleted', updated, undefined, false, exactUndoDelta);
-      }
+      commitData({
+        ...current,
+        tasks: current.tasks.map((t) => (t.id === taskId ? updated : t)),
+        completions: nextCompletions,
+        activity: [event, ...current.activity].slice(0, 400),
+        settings: nextSettings,
+      });
+      syncUpsert('tasks', updated);
+      if (lastRecord) syncDelete('completions', lastRecord.id);
+      syncSettings(nextSettings);
+      syncUpsert('activity', event);
     },
-    [
-      checkGoalReachedAndUpdate,
-      commitData,
-      logActivity,
-      pushToast,
-      pushUndo,
-      syncDelete,
-      syncSettings,
-      syncUpsert,
-    ]
+    [commitData, pushToast, pushUndo, syncDelete, syncSettings, syncUpsert]
   );
 
   const deleteTask = useCallback(
     (taskId: string) => {
-      const target = dataRef.current.tasks.find((t) => t.id === taskId);
+      const current = dataRef.current;
+      const target = current.tasks.find((t) => t.id === taskId);
       if (!target) return;
-      const removed = dataRef.current.tasks.filter(
-        (t) => t.id === taskId || t.parentId === taskId
-      );
-      const removedIds = new Set(removed.map((t) => t.id));
+      const descendantIds = getDescendantTaskIds([taskId], current.tasks);
+      const removedIds = new Set<string>([taskId, ...descendantIds]);
+      const removed = current.tasks.filter((t) => removedIds.has(t.id));
 
       setData((prev) => ({
         ...prev,
@@ -1363,7 +1351,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updatedList: Task[] = [];
       const nextTasks = current.tasks.map((t) => {
         if (!idSet.has(t.id)) return t;
-        const next = { ...t, ...patch, updatedAt: nowIso };
+        const nextReminders =
+          patch.reminders !== undefined
+            ? patch.reminders
+            : patch.dueDate !== undefined
+              ? shiftUnnotifiedReminders(t, patch.dueDate)
+              : t.reminders;
+        const next = { ...t, ...patch, reminders: nextReminders, updatedAt: nowIso };
         updatedList.push(next);
         return next;
       });
@@ -1385,6 +1379,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       pushToast(`${ids.length} tareas actualizadas`, 'Deshacer', undoFn);
       setSelectedTaskIds(new Set());
+      setSelectionModeState(false);
     },
     [commitData, pushToast, pushUndo, selectedTaskIds, syncUpsert]
   );
@@ -1392,101 +1387,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const batchCompleteTasks = useCallback(() => {
     const ids = Array.from(selectedTaskIds);
     if (ids.length === 0) return;
-    const idSet = new Set(ids);
     const current = dataRef.current;
-    const prevSnapshots = current.tasks
-      .filter((t) => idSet.has(t.id) && !t.completed)
-      .map((t) => ({ ...t }));
-    if (prevSnapshots.length === 0) {
+    const now = new Date();
+    const res = applyCompleteTasksTransition(current, ids, now);
+    if (!res) {
       setSelectedTaskIds(new Set());
+      setSelectionModeState(false);
       return;
     }
 
-    const now = new Date();
-    const nowIso = now.toISOString();
-    const { soundEnabled, hapticsEnabled } = current.settings;
+    const { soundEnabled, hapticsEnabled, dailyGoal } = current.settings;
     playSubtleCompletionFeedback(soundEnabled, hapticsEnabled);
 
-    const addedCompletions: CompletionRecord[] = [];
-    const updatedTasks: Task[] = [];
-    let totalKarma = 0;
+    commitData(res.nextData);
+    syncSettings(res.nextData.settings);
+    res.updatedTasks.forEach((t) => syncUpsert('tasks', t));
+    res.resetSubtasks.forEach((s) => syncUpsert('tasks', s));
+    res.addedCompletions.forEach((c) => syncUpsert('completions', c));
+    res.addedActivities.forEach((a) => syncUpsert('activity', a));
 
-    for (const t of prevSnapshots) {
-      if (t.recurrence) {
-        const nextDate = computeNextRecurrenceDate(t.dueDate, t.recurrence);
-        updatedTasks.push({
-          ...t,
-          dueDate: nextDate,
-          reminders: t.reminders.map((r) => ({ ...r, date: nextDate, notified: false })),
-          updatedAt: nowIso,
-        });
-      } else {
-        updatedTasks.push({ ...t, completed: true, completedAt: nowIso, updatedAt: nowIso });
-      }
-      const delta = computeCompletionKarmaDelta(Boolean(t.recurrence) || t.labelIds.length > 0);
-      totalKarma += delta;
-      addedCompletions.push({
-        id: generateId('cmp'),
-        taskId: t.id,
-        projectId: t.projectId,
-        completedAt: nowIso,
-        karmaDelta: delta,
-        isRecurring: Boolean(t.recurrence),
-      });
+    if (res.celebrate) {
+      pushToast(`Meta diaria alcanzada (${res.doneTodayCount}/${dailyGoal}). Buen trabajo.`);
     }
 
-    const updMap = new Map(updatedTasks.map((t) => [t.id, t]));
-    const addedCmpIds = new Set(addedCompletions.map((c) => c.id));
-    const nextSettings = applyKarmaDelta(
-      current.settings,
-      totalKarma,
-      { completedInc: addedCompletions.length },
-      now
-    );
-
-    commitData({
-      ...current,
-      tasks: current.tasks.map((t) => updMap.get(t.id) ?? t),
-      completions: [...current.completions, ...addedCompletions],
-      settings: nextSettings,
-    });
-    syncSettings(nextSettings);
-    updatedTasks.forEach((t) => syncUpsert('tasks', t));
-    addedCompletions.forEach((c) => syncUpsert('completions', c));
-
-    const undoFn = pushUndo(`completar ${updatedTasks.length} tareas`, () => {
-      const snapMap = new Map(prevSnapshots.map((t) => [t.id, t]));
+    const undoFn = pushUndo(`completar ${res.updatedTasks.length} tareas`, () => {
+      const snapMap = new Map(res.prevTaskSnapshots.map((t) => [t.id, t]));
+      const subMap = new Map(res.prevSubtaskSnapshots.map((s) => [s.id, s]));
+      const cmpIds = new Set(res.addedCompletions.map((c) => c.id));
+      const actIds = new Set(res.addedActivities.map((a) => a.id));
       const latest = dataRef.current;
-      const revertedSettings = applyKarmaDelta(
-        latest.settings,
-        -totalKarma,
-        { completedInc: -addedCompletions.length },
-        now,
-        true
-      );
+      const nextCompletions = latest.completions.filter((c) => !cmpIds.has(c.id));
+      const withKarma =
+        res.totalKarmaDelta !== 0 || res.advancedCount !== 0
+          ? applyKarmaDelta(
+              latest.settings,
+              -res.totalKarmaDelta,
+              { completedInc: -res.addedCompletions.length, advancedInc: -res.advancedCount },
+              now,
+              true
+            )
+          : latest.settings;
+      const revertedSettings = recomputeGoalReachedForDay(withKarma, nextCompletions, now).settings;
+
       commitData({
         ...latest,
-        tasks: latest.tasks.map((t) => snapMap.get(t.id) ?? t),
-        completions: latest.completions.filter((c) => !addedCmpIds.has(c.id)),
+        tasks: latest.tasks.map((t) => snapMap.get(t.id) ?? subMap.get(t.id) ?? t),
+        completions: nextCompletions,
+        activity: latest.activity.filter((a) => !actIds.has(a.id)),
         settings: revertedSettings,
       });
       syncSettings(revertedSettings);
-      prevSnapshots.forEach((t) => syncUpsert('tasks', t));
-      addedCompletions.forEach((c) => syncDelete('completions', c.id));
+      res.prevTaskSnapshots.forEach((t) => syncUpsert('tasks', t));
+      res.prevSubtaskSnapshots.forEach((s) => syncUpsert('tasks', s));
+      res.addedCompletions.forEach((c) => syncDelete('completions', c.id));
+      res.addedActivities.forEach((a) => syncDelete('activity', a.id));
     });
 
-    pushToast(`${updatedTasks.length} tareas completadas`, 'Deshacer', undoFn);
+    const n = res.updatedTasks.length;
+    pushToast(n === 1 ? '1 tarea completada' : `${n} tareas completadas`, 'Deshacer', undoFn);
     setSelectedTaskIds(new Set());
+    setSelectionModeState(false);
   }, [commitData, pushToast, pushUndo, selectedTaskIds, syncDelete, syncSettings, syncUpsert]);
 
   const batchDeleteTasks = useCallback(() => {
     const ids = Array.from(selectedTaskIds);
     if (ids.length === 0) return;
-    const idSet = new Set(ids);
-    const removed = dataRef.current.tasks.filter(
-      (t) => idSet.has(t.id) || (t.parentId && idSet.has(t.parentId))
-    );
-    const removedIds = new Set(removed.map((t) => t.id));
+    const current = dataRef.current;
+    const descendantIds = getDescendantTaskIds(ids, current.tasks);
+    const removedIds = new Set<string>([...ids, ...descendantIds]);
+    const removed = current.tasks.filter((t) => removedIds.has(t.id));
 
     setData((prev) => ({
       ...prev,
@@ -1497,17 +1466,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     removed.forEach((t) => syncDelete('tasks', t.id));
     setSelectedTaskIds(new Set());
+    setSelectionModeState(false);
 
     const undoFn = pushUndo(`eliminar ${removed.length} tareas`, () => {
       setData((prev) => ({ ...prev, tasks: [...prev.tasks, ...removed] }));
       removed.forEach((t) => syncUpsert('tasks', t));
     });
-    pushToast(`${removed.length} tareas eliminadas`, 'Deshacer', undoFn);
+    pushToast(
+      removed.length === 1 ? '1 tarea eliminada' : `${removed.length} tareas eliminadas`,
+      'Deshacer',
+      undoFn
+    );
   }, [pushToast, pushUndo, selectedTaskId, selectedTaskIds, syncDelete, syncUpsert]);
 
   const rescheduleOverdueTo = useCallback(
     (dateStr: string, taskIds?: string[]) => {
       const now = new Date();
+      const nowIso = now.toISOString();
       const today = getTodayStr(now);
       const scope = taskIds ? new Set(taskIds) : null;
       const prevSnapshots: Task[] = [];
@@ -1516,8 +1491,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const t of dataRef.current.tasks) {
         if (t.completed || !t.dueDate || t.dueDate >= today) continue;
         if (scope && !scope.has(t.id)) continue;
-        prevSnapshots.push({ ...t });
-        updatedTasks.push({ ...t, dueDate: dateStr, updatedAt: now.toISOString() });
+        prevSnapshots.push({ ...t, reminders: t.reminders.map((r) => ({ ...r })) });
+        updatedTasks.push({
+          ...t,
+          dueDate: dateStr,
+          reminders: shiftUnnotifiedReminders(t, dateStr),
+          updatedAt: nowIso,
+        });
       }
 
       if (updatedTasks.length === 0) return;
@@ -1761,12 +1741,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteProject = useCallback(
     (projectId: string) => {
-      const target = dataRef.current.projects.find((p) => p.id === projectId);
+      const current = dataRef.current;
+      const target = current.projects.find((p) => p.id === projectId);
       if (!target || target.isInbox) return;
-      const delIds = getDescendantProjectIds(projectId, dataRef.current.projects);
-      const delProjects = dataRef.current.projects.filter((p) => delIds.has(p.id));
-      const delSections = dataRef.current.sections.filter((s) => delIds.has(s.projectId));
-      const delTasks = dataRef.current.tasks.filter((t) => delIds.has(t.projectId));
+      const delIds = getDescendantProjectIds(projectId, current.projects);
+      const delProjects = current.projects.filter((p) => delIds.has(p.id));
+      const delSections = current.sections.filter((s) => delIds.has(s.projectId));
+      const delTasks = current.tasks.filter((t) => delIds.has(t.projectId));
+      const delTaskIds = new Set(delTasks.map((t) => t.id));
 
       setData((prev) => ({
         ...prev,
@@ -1774,6 +1756,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sections: prev.sections.filter((s) => !delIds.has(s.projectId)),
         tasks: prev.tasks.filter((t) => !delIds.has(t.projectId)),
       }));
+      if (selectedTaskId && delTaskIds.has(selectedTaskId)) {
+        setSelectedTaskId(null);
+      }
+      setSelectedTaskIds((prev) => {
+        const next = new Set(prev);
+        delTaskIds.forEach((id) => next.delete(id));
+        return next;
+      });
       delIds.forEach((id) => syncDelete('projects', id));
       delSections.forEach((s) => syncDelete('sections', s.id));
       delTasks.forEach((t) => syncDelete('tasks', t.id));
@@ -1794,7 +1784,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       pushToast(`Proyecto "${target.name}" eliminado`, 'Deshacer', undoFn);
     },
-    [nav, pushToast, pushUndo, syncDelete, syncUpsert]
+    [nav, pushToast, pushUndo, selectedTaskId, syncDelete, syncUpsert]
   );
 
   const updateSection = useCallback(
@@ -1817,15 +1807,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (sectionId: string) => {
       const existing = dataRef.current.sections.find((s) => s.id === sectionId);
       if (!existing) return;
+      const nowIso = new Date().toISOString();
       const affected = dataRef.current.tasks
         .filter((t) => t.sectionId === sectionId)
         .map((t) => ({ ...t }));
-      const updatedAffected = affected.map((t) => ({ ...t, sectionId: null }));
+      const updatedAffected = affected.map((t) => ({ ...t, sectionId: null, updatedAt: nowIso }));
+      const updMap = new Map(updatedAffected.map((t) => [t.id, t]));
 
       setData((prev) => ({
         ...prev,
         sections: prev.sections.filter((s) => s.id !== sectionId),
-        tasks: prev.tasks.map((t) => (t.sectionId === sectionId ? { ...t, sectionId: null } : t)),
+        tasks: prev.tasks.map((t) => updMap.get(t.id) ?? t),
       }));
       syncDelete('sections', sectionId);
       updatedAffected.forEach((t) => syncUpsert('tasks', t));
@@ -1863,44 +1855,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteLabel = useCallback(
     (labelId: string) => {
-      const target = dataRef.current.labels.find((l) => l.id === labelId);
+      const current = dataRef.current;
+      const target = current.labels.find((l) => l.id === labelId);
       if (!target) return;
-      const affected = dataRef.current.tasks
+      const nowIso = new Date().toISOString();
+      const affected = current.tasks
         .filter((t) => t.labelIds.includes(labelId))
         .map((t) => ({ ...t, labelIds: [...t.labelIds] }));
       const updatedAffected = affected.map((t) => ({
         ...t,
         labelIds: t.labelIds.filter((id) => id !== labelId),
+        updatedAt: nowIso,
       }));
+      const updMap = new Map(updatedAffected.map((t) => [t.id, t]));
+      const prefKey = `label:${labelId}`;
+      const hasViewPref = prefKey in current.settings.viewPrefs;
+      const prevViewPref = current.settings.viewPrefs[prefKey];
+      const nextViewPrefs = { ...current.settings.viewPrefs };
+      delete nextViewPrefs[prefKey];
+      const nextSettings: UserSettings = hasViewPref
+        ? { ...current.settings, viewPrefs: nextViewPrefs }
+        : current.settings;
 
-      setData((prev) => ({
-        ...prev,
-        labels: prev.labels.filter((l) => l.id !== labelId),
-        tasks: prev.tasks.map((t) =>
-          t.labelIds.includes(labelId)
-            ? { ...t, labelIds: t.labelIds.filter((id) => id !== labelId) }
-            : t
-        ),
-      }));
+      commitData({
+        ...current,
+        labels: current.labels.filter((l) => l.id !== labelId),
+        tasks: current.tasks.map((t) => updMap.get(t.id) ?? t),
+        settings: nextSettings,
+      });
       syncDelete('labels', labelId);
       updatedAffected.forEach((t) => syncUpsert('tasks', t));
+      if (hasViewPref) syncSettings(nextSettings);
       if (nav.kind === 'label' && nav.labelId === labelId) {
         setNav({ kind: 'filters-hub' });
       }
 
       const undoFn = pushUndo(`eliminar etiqueta @${target.name}`, () => {
         const snapMap = new Map(affected.map((t) => [t.id, t]));
-        setData((prev) => ({
-          ...prev,
-          labels: [...prev.labels, target],
-          tasks: prev.tasks.map((t) => snapMap.get(t.id) ?? t),
-        }));
+        const latest = dataRef.current;
+        const restoredSettings =
+          hasViewPref && prevViewPref
+            ? {
+                ...latest.settings,
+                viewPrefs: { ...latest.settings.viewPrefs, [prefKey]: prevViewPref },
+              }
+            : latest.settings;
+        commitData({
+          ...latest,
+          labels: [...latest.labels, target],
+          tasks: latest.tasks.map((t) => snapMap.get(t.id) ?? t),
+          settings: restoredSettings,
+        });
         syncUpsert('labels', target);
         affected.forEach((t) => syncUpsert('tasks', t));
+        if (hasViewPref && prevViewPref) syncSettings(restoredSettings);
       });
       pushToast(`Etiqueta @${target.name} eliminada`, 'Deshacer', undoFn);
     },
-    [nav, pushToast, pushUndo, syncDelete, syncUpsert]
+    [commitData, nav, pushToast, pushUndo, syncDelete, syncSettings, syncUpsert]
   );
 
   const addFilter = useCallback(
@@ -1942,20 +1954,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteFilter = useCallback(
     (filterId: string) => {
-      const target = dataRef.current.filters.find((f) => f.id === filterId);
+      const current = dataRef.current;
+      const target = current.filters.find((f) => f.id === filterId);
       if (!target) return;
-      setData((prev) => ({ ...prev, filters: prev.filters.filter((f) => f.id !== filterId) }));
+      const prefKey = `filter:${filterId}`;
+      const hasViewPref = prefKey in current.settings.viewPrefs;
+      const prevViewPref = current.settings.viewPrefs[prefKey];
+      const nextViewPrefs = { ...current.settings.viewPrefs };
+      delete nextViewPrefs[prefKey];
+      const nextSettings: UserSettings = hasViewPref
+        ? { ...current.settings, viewPrefs: nextViewPrefs }
+        : current.settings;
+
+      commitData({
+        ...current,
+        filters: current.filters.filter((f) => f.id !== filterId),
+        settings: nextSettings,
+      });
       syncDelete('filters', filterId);
+      if (hasViewPref) syncSettings(nextSettings);
       if (nav.kind === 'filter' && nav.filterId === filterId) {
         setNav({ kind: 'filters-hub' });
       }
       const undoFn = pushUndo(`eliminar filtro "${target.name}"`, () => {
-        setData((prev) => ({ ...prev, filters: [...prev.filters, target] }));
+        const latest = dataRef.current;
+        const restoredSettings =
+          hasViewPref && prevViewPref
+            ? {
+                ...latest.settings,
+                viewPrefs: { ...latest.settings.viewPrefs, [prefKey]: prevViewPref },
+              }
+            : latest.settings;
+        commitData({
+          ...latest,
+          filters: [...latest.filters, target],
+          settings: restoredSettings,
+        });
         syncUpsert('filters', target);
+        if (hasViewPref && prevViewPref) syncSettings(restoredSettings);
       });
       pushToast(`Filtro "${target.name}" eliminado`, 'Deshacer', undoFn);
     },
-    [nav, pushToast, pushUndo, syncDelete, syncUpsert]
+    [commitData, nav, pushToast, pushUndo, syncDelete, syncSettings, syncUpsert]
   );
 
   const updateSettings = useCallback(
@@ -2176,6 +2216,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectedTaskId,
       setSelectedTaskId,
       selectedTaskIds,
+      selectionMode,
+      setSelectionMode,
       toggleSelectTask,
       clearSelection,
       batchUpdateTasks,
@@ -2258,6 +2300,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nav,
       selectedTaskId,
       selectedTaskIds,
+      selectionMode,
+      setSelectionMode,
       toggleSelectTask,
       clearSelection,
       batchUpdateTasks,

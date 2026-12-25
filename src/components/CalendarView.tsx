@@ -10,19 +10,20 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useTodayStr } from '../hooks/useTodayStr';
 import {
   addDays,
   formatDuration,
   formatLongDateES,
   formatMonthYearES,
   getMonthGridDates,
-  getTodayStr,
   getWeekDates,
   minutesToTime,
   parseLocalDate,
   timeToMinutes,
   WEEKDAYS_SHORT_ES,
 } from '../lib/dateUtils';
+import { getActiveProjectIds } from '../lib/projectUtils';
 import {
   nearestSnapPoint,
   project,
@@ -140,7 +141,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     pushToast,
     pushEscapeHandler,
   } = useApp();
-  const todayStr = getTodayStr();
+  const todayStr = useTodayStr();
+  const prevTodayRef = useRef(todayStr);
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 860 : false
@@ -149,6 +151,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     typeof window !== 'undefined' && window.innerWidth <= 860 ? 'day' : initialMode
   );
   const [anchorDate, setAnchorDate] = useState<string>(todayStr);
+  const [nowMinutes, setNowMinutes] = useState<number>(() => {
+    const d = new Date();
+    return d.getHours() * 60 + d.getMinutes();
+  });
   const [planOpen, setPlanOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth > 860 : true
   );
@@ -161,6 +167,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [dragState, setDragState] = useState<CalDragState | null>(null);
   const dragRef = useRef<CalDragState | null>(null);
   const suppressClickRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const timeWrapRef = useRef<HTMLDivElement>(null);
 
   // Física del Bottom Sheet móvil
@@ -172,6 +179,29 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     const onResize = () => setIsMobile(window.innerWidth <= 860);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (prevTodayRef.current !== todayStr) {
+      const oldToday = prevTodayRef.current;
+      prevTodayRef.current = todayStr;
+      setAnchorDate((prev) => (prev === oldToday ? todayStr : prev));
+    }
+  }, [todayStr]);
+
+  useEffect(() => {
+    const updateNow = () => {
+      const d = new Date();
+      setNowMinutes(d.getHours() * 60 + d.getMinutes());
+    };
+    const timer = window.setInterval(updateNow, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
   }, []);
 
   // Sincronizar initialMode de forma reactiva
@@ -196,9 +226,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return pushEscapeHandler(() => setMonthExpandedDate(null));
   }, [monthExpandedDate, pushEscapeHandler]);
 
+  const activeProjectIds = useMemo(() => getActiveProjectIds(data.projects), [data.projects]);
+
+  const presentIds = useMemo(() => new Set(tasks.map((t) => t.id)), [tasks]);
+
   const visibleTasks = useMemo(
-    () => tasks.filter((t) => t.parentId === null && (showCompleted || !t.completed)),
-    [tasks, showCompleted]
+    () =>
+      tasks.filter(
+        (t) => (!t.parentId || !presentIds.has(t.parentId)) && (showCompleted || !t.completed)
+      ),
+    [tasks, presentIds, showCompleted]
   );
 
   const anchorObj = parseLocalDate(anchorDate);
@@ -207,13 +244,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const monthDays =
     mode === 'month' ? getMonthGridDates(anchorObj.getFullYear(), anchorObj.getMonth()) : [];
 
-  const overdueForPlan = visibleTasks.filter(
-    (t) => !t.completed && t.dueDate && t.dueDate < todayStr
+  const overdueForPlan = useMemo(
+    () => visibleTasks.filter((t) => !t.completed && t.dueDate && t.dueDate < todayStr),
+    [visibleTasks, todayStr]
   );
-  const unscheduledForPlan = data.tasks.filter((t) => {
-    if (t.completed || t.parentId !== null || t.dueDate) return false;
-    return projectIdDefault ? t.projectId === projectIdDefault : true;
-  });
+  const unscheduledForPlan = useMemo(
+    () =>
+      tasks.filter((t) => {
+        if (t.completed || t.dueDate) return false;
+        if (t.parentId && presentIds.has(t.parentId)) return false;
+        if (!activeProjectIds.has(t.projectId)) return false;
+        return projectIdDefault ? t.projectId === projectIdDefault : true;
+      }),
+    [tasks, presentIds, activeProjectIds, projectIdDefault]
+  );
 
   const navigatePeriod = (dir: -1 | 1) => {
     if (mode === 'day') setAnchorDate(addDays(anchorDate, dir));
@@ -320,27 +364,41 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const startResizeDuration = (e: React.PointerEvent, task: Task) => {
     e.stopPropagation();
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startY = e.clientY;
-    const initialDur = task.durationMinutes ?? 45;
+    const startMinutes = timeToMinutes(task.dueTime || '09:00');
+    const maxDur = Math.min(480, Math.max(15, 1440 - startMinutes));
+    const initialDur = Math.min(maxDur, Math.max(15, task.durationMinutes ?? 45));
     let latestDur = initialDur;
     setResizePreview({ taskId: task.id, durationMinutes: initialDur });
 
     const onMove = (ev: PointerEvent) => {
       const deltaPx = ev.clientY - startY;
       const deltaMin = Math.round(((deltaPx / HOUR_HEIGHT) * 60) / 15) * 15;
-      latestDur = Math.max(15, Math.min(480, initialDur + deltaMin));
+      latestDur = Math.max(15, Math.min(maxDur, initialDur + deltaMin));
       setResizePreview({ taskId: task.id, durationMinutes: latestDur });
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      resizeCleanupRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 60);
       setResizePreview(null);
       if (latestDur !== initialDur) {
         updateTask(task.id, { durationMinutes: latestDur }, true);
       }
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   // Gestos del Bottom Sheet móvil
@@ -368,8 +426,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setSheetY(0);
   };
 
-  const now = new Date();
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const nowLineTop =
     nowMinutes >= HOUR_START * 60 && nowMinutes <= (HOUR_END + 1) * 60
       ? ((nowMinutes - HOUR_START * 60) / 60) * HOUR_HEIGHT
@@ -511,7 +567,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     : [];
 
   return (
-    <div className="calendar-shell" aria-label="Vista de calendario">
+    <div
+      className={`calendar-shell ${dragState?.active ? 'cal-dragging' : ''}`}
+      aria-label="Vista de calendario"
+    >
       <div className="calendar-main">
         <div className="calendar-toolbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -682,14 +741,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               : ''
                           }`}
                           style={{ height: HOUR_HEIGHT }}
-                          onClick={() =>
+                          onClick={() => {
+                            if (suppressClickRef.current) return;
                             openQuickAdd({
                               dueDate: dStr,
                               dueTime: timeStr,
                               durationMinutes: 60,
                               projectId: projectIdDefault,
-                            })
-                          }
+                            });
+                          }}
                           title={`Crear tarea el ${dStr} a las ${timeStr}`}
                         />
                       );

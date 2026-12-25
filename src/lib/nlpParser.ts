@@ -2,10 +2,10 @@ import type { Label, Priority, Project, RecurrenceRule, Section } from '../types
 import {
   addDays,
   addMonths,
+  buildValidDateStr,
   getDayOfWeek,
   getTodayStr,
   pad2,
-  parseLocalDate,
   toDateStr,
 } from './dateUtils';
 
@@ -60,7 +60,7 @@ const MONTH_MAP: Record<string, number> = {
   jun: 5, junio: 5, june: 5,
   jul: 6, julio: 6, july: 6,
   ago: 7, agosto: 7, aug: 7, august: 7,
-  sep: 8, sept: 8, septiembre: 8, set: 8, setiembre: 8,
+  sep: 8, sept: 8, september: 8, septiembre: 8, set: 8, setiembre: 8,
   oct: 9, octubre: 9, october: 9,
   nov: 10, noviembre: 10, november: 10,
   dic: 11, diciembre: 11, dec: 11, december: 11,
@@ -101,9 +101,11 @@ function rangesOverlap(aStart: number, aEnd: number, used: [number, number][]): 
 function resolveWeekday(targetDay: number, now: Date, isNext: boolean): string {
   const todayStr = getTodayStr(now);
   const currentDay = now.getDay();
-  let diff = (targetDay - currentDay + 7) % 7;
+  const curMon = currentDay === 0 ? 7 : currentDay;
+  const tgtMon = targetDay === 0 ? 7 : targetDay;
+  let diff = (tgtMon - curMon + 7) % 7;
   if (diff === 0) diff = 7;
-  else if (isNext && targetDay > currentDay) {
+  else if (isNext && tgtMon > curMon) {
     diff += 7;
   }
   return addDays(todayStr, diff);
@@ -138,8 +140,7 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
 
   const isoMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (isoMatch) {
-    const [, y, m, d] = isoMatch;
-    return toDateStr(new Date(Number(y), Number(m) - 1, Number(d)));
+    return buildValidDateStr(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
   }
 
   const slashMatch = clean.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
@@ -148,11 +149,12 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
     const month = Number(slashMatch[2]) - 1;
     let year = slashMatch[3] ? Number(slashMatch[3]) : now.getFullYear();
     if (year < 100) year += 2000;
-    const candidate = new Date(year, month, day);
-    if (!slashMatch[3] && toDateStr(candidate) < today) {
-      candidate.setFullYear(year + 1);
+    let valid = buildValidDateStr(year, month, day);
+    if (!valid) return null;
+    if (!slashMatch[3] && valid < today) {
+      valid = buildValidDateStr(year + 1, month, day);
     }
-    return toDateStr(candidate);
+    return valid;
   }
 
   const relMatch = clean.match(/^(?:en\s+|in\s+|\+)?(-?\d+)\s*(?:dias?|days?|d)$/);
@@ -166,11 +168,12 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
     const day = Number(dmyMatch[1]);
     const month = MONTH_MAP[dmyMatch[2]];
     const year = dmyMatch[3] ? Number(dmyMatch[3]) : now.getFullYear();
-    const candidate = new Date(year, month, day);
-    if (!dmyMatch[3] && toDateStr(candidate) < today) {
-      candidate.setFullYear(year + 1);
+    let valid = buildValidDateStr(year, month, day);
+    if (!valid) return null;
+    if (!dmyMatch[3] && valid < today) {
+      valid = buildValidDateStr(year + 1, month, day);
     }
-    return toDateStr(candidate);
+    return valid;
   }
 
   const mdyMatch = clean.match(/^([a-z]+)\s+(\d{1,2})(?:\s+(\d{4}))?$/);
@@ -178,11 +181,12 @@ export function parseSingleDateExpression(expr: string, now: Date = new Date()):
     const month = MONTH_MAP[mdyMatch[1]];
     const day = Number(mdyMatch[2]);
     const year = mdyMatch[3] ? Number(mdyMatch[3]) : now.getFullYear();
-    const candidate = new Date(year, month, day);
-    if (!mdyMatch[3] && toDateStr(candidate) < today) {
-      candidate.setFullYear(year + 1);
+    let valid = buildValidDateStr(year, month, day);
+    if (!valid) return null;
+    if (!mdyMatch[3] && valid < today) {
+      valid = buildValidDateStr(year + 1, month, day);
     }
-    return toDateStr(candidate);
+    return valid;
   }
 
   const wdMatch = clean.match(/^(?:(proximo|next|el|este)\s+)?([a-z]+)$/);
@@ -201,7 +205,7 @@ export function computeNextRecurrenceDate(
 ): string {
   const today = getTodayStr(now);
   const base = fromDateStr && fromDateStr >= today ? fromDateStr : today;
-  const interval = Math.max(1, rule.interval || 1);
+  const interval = Math.max(1, Math.round(Number(rule.interval) || 1));
 
   switch (rule.frequency) {
     case 'daily':
@@ -224,11 +228,14 @@ export function computeNextRecurrenceDate(
     }
 
     case 'weekly': {
-      if (rule.weekday !== undefined) {
-        let next = addDays(base, 1);
-        while (getDayOfWeek(next) !== rule.weekday) {
-          next = addDays(next, 1);
-        }
+      if (
+        typeof rule.weekday === 'number' &&
+        Number.isInteger(rule.weekday) &&
+        rule.weekday >= 0 &&
+        rule.weekday <= 6
+      ) {
+        const offset = (rule.weekday - getDayOfWeek(base) + 7) % 7 || 7;
+        let next = addDays(base, offset);
         if (interval > 1) {
           next = addDays(next, (interval - 1) * 7);
         }
@@ -237,8 +244,21 @@ export function computeNextRecurrenceDate(
       return addDays(base, interval * 7);
     }
 
-    case 'monthly':
-      return addMonths(base, interval);
+    case 'monthly': {
+      const shifted = addMonths(base, interval);
+      if (
+        typeof rule.dayOfMonth === 'number' &&
+        Number.isInteger(rule.dayOfMonth) &&
+        rule.dayOfMonth >= 1 &&
+        rule.dayOfMonth <= 31
+      ) {
+        const [y, m] = shifted.split('-').map(Number);
+        const lastDay = new Date(y, m, 0).getDate();
+        const anchoredDay = Math.min(rule.dayOfMonth, lastDay);
+        return buildValidDateStr(y, m - 1, anchoredDay) ?? shifted;
+      }
+      return shifted;
+    }
   }
 }
 
@@ -261,10 +281,11 @@ export function formatTime24(hour: number, minute: number, meridiem?: string): s
  * Busca coincidencia greedy más larga contra nombres con espacios después de `#` o `/`.
  */
 function matchGreedyNamedEntity<T extends { name: string }>(
-  input: string,
+  rawInput: string,
   symbol: '#' | '/',
   items: T[]
 ): Array<{ item: T; start: number; end: number; raw: string }> {
+  const input = rawInput.normalize('NFC');
   const results: Array<{ item: T; start: number; end: number; raw: string }> = [];
   const normInput = stripAccents(input).toLowerCase();
   const sorted = [...items].sort((a, b) => b.name.length - a.name.length);
@@ -317,10 +338,11 @@ function matchGreedyNamedEntity<T extends { name: string }>(
 }
 
 export function parseQuickAddInput(
-  input: string,
+  rawInput: string,
   context: QuickAddContext,
   escapedTokenIds: Set<string> = new Set()
 ): ParsedQuickAdd {
+  const input = rawInput.normalize('NFC');
   const now = context.now ?? new Date();
   const today = getTodayStr(now);
   const usedRanges: [number, number][] = [];
@@ -590,7 +612,7 @@ export function parseQuickAddInput(
       resolve: (m) => parseSingleDateExpression(m[1], now),
     },
     {
-      regex: /(?:^|\s)(\d{1,2}\s+(?:de\s+)?(?:ene|enero|feb|febrero|mar|marzo|abr|abril|may|mayo|jun|junio|jul|julio|ago|agosto|sep|sept|septiembre|set|setiembre|oct|octubre|nov|noviembre|dic|diciembre|jan|january|february|march|apr|april|june|july|aug|august|october|november|dec|december))(?=\s|$)/gi,
+      regex: /(?:^|\s)(\d{1,2}\s+(?:de\s+)?(?:ene|enero|feb|febrero|mar|marzo|abr|abril|may|mayo|jun|junio|jul|julio|ago|agosto|sep|sept|september|septiembre|set|setiembre|oct|octubre|nov|noviembre|dic|diciembre|jan|january|february|march|apr|april|june|july|aug|august|october|november|dec|december))(?=\s|$)/gi,
       resolve: (m) => parseSingleDateExpression(m[1], now),
     },
     {
@@ -629,7 +651,9 @@ export function parseQuickAddInput(
     let hour = Number(m[2]);
     const min = Number(m[3] || 0);
     const period = m[4].toLowerCase();
-    if (period === 'tarde' || period === 'noche') {
+    if (period === 'noche' && hour === 12) {
+      hour = 0;
+    } else if (period === 'tarde' || period === 'noche') {
       if (hour >= 1 && hour < 12) hour += 12;
     } else if (period === 'madrugada' && hour === 12) {
       hour = 0;
@@ -704,10 +728,6 @@ export function parseQuickAddInput(
     const [hh, mm] = (dueTime as string).split(':').map(Number);
     const nowMins = now.getHours() * 60 + now.getMinutes();
     dueDate = hh * 60 + mm < nowMins ? addDays(today, 1) : today;
-  }
-
-  if (dueDate && parseLocalDate(dueDate).toString() === 'Invalid Date') {
-    dueDate = null;
   }
 
   return {

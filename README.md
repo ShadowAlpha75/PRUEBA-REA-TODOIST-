@@ -37,13 +37,13 @@ La aplicación estará disponible en `http://localhost:5173`.
 ## Configuración de Firebase (Nube)
 
 1. Crea un proyecto en [Firebase Console](https://console.firebase.google.com/).
-2. Activa **Authentication** con los proveedores **Google** y **Correo electrónico / contraseña**.
-3. Crea una base de datos **Cloud Firestore** y publica las reglas de seguridad de `firestore.rules`:
+2. Activa **Authentication** con el proveedor **Google**.
+3. Crea una base de datos **Cloud Firestore** (`firebase.json` apunta por defecto a `tasks-done-db`; ajusta `database` o `VITE_FIREBASE_DATABASE_ID` si usas `(default)`) y publica las reglas de seguridad de `firestore.rules`:
    ```bash
    firebase deploy --only firestore:rules
    ```
    (o pega manualmente el contenido de `firestore.rules` en Firebase Console → Firestore → Reglas).
-4. Copia `.env.example` a `.env` y completa tus credenciales `VITE_FIREBASE_*`.
+4. Copia `.env.example` a `.env` y completa tus credenciales `VITE_FIREBASE_*` (y opcionalmente `VITE_FIREBASE_DATABASE_ID`).
 5. En Firebase Console → Authentication → Settings → **Authorized domains**, añade tu dominio de producción de Vercel (ej. `tu-app.vercel.app`).
 
 ## Configuración de Google Drive (OAuth 2.0)

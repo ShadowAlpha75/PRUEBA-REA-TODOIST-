@@ -465,7 +465,10 @@ export function evaluateFilterQuery(
   }
 
   const ctx = createFilterEvalContext(data, now);
-  const candidateTasks = data.tasks.filter((task) => includeCompleted || !task.completed);
+  const activeProjectIds = new Set(data.projects.filter((p) => !p.archived).map((p) => p.id));
+  const candidateTasks = data.tasks.filter(
+    (task) => activeProjectIds.has(task.projectId) && (includeCompleted || !task.completed)
+  );
 
   return parsedSegments.map(({ seg, ast }) => {
     const matched = candidateTasks.filter((task) => evalAST(ast, task, ctx));
@@ -477,6 +480,27 @@ export function evaluateFilterQuery(
       tasks: deduped,
     };
   });
+}
+
+function escapeFilterEntityName(name: string): string {
+  return name.replace(/([\\&|!(),\s])/g, '\\$1');
+}
+
+function containsWholePhrase(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, from);
+    if (idx === -1) return false;
+    const before = idx === 0 ? ' ' : haystack[idx - 1];
+    const after =
+      idx + needle.length >= haystack.length ? ' ' : haystack[idx + needle.length];
+    if (/[^\p{L}\p{N}_]/u.test(before) && /[^\p{L}\p{N}_]/u.test(after)) {
+      return true;
+    }
+    from = idx + 1;
+  }
+  return false;
 }
 
 export function assistFilterFromSpanish(
@@ -512,17 +536,21 @@ export function assistFilterFromSpanish(
   if (priorClauses.length === 1) clauses.push(priorClauses[0]);
   else if (priorClauses.length > 1) clauses.push(`(${priorClauses.join(' | ')})`);
 
-  for (const proj of data.projects) {
-    if (!proj.archived && d.includes(norm(proj.name))) {
-      const escaped = proj.name.includes(' ') ? proj.name.replace(/ /g, '\\ ') : proj.name;
+  const sortedProjects = [...data.projects]
+    .filter((p) => !p.archived)
+    .sort((a, b) => b.name.length - a.name.length);
+  for (const proj of sortedProjects) {
+    if (containsWholePhrase(d, norm(proj.name))) {
+      const escaped = escapeFilterEntityName(proj.name);
       clauses.push(d.includes('subproyecto') ? `##${escaped}` : `#${escaped}`);
       break;
     }
   }
 
-  for (const lbl of data.labels) {
-    if (d.includes(norm(lbl.name))) {
-      clauses.push(`@${lbl.name}`);
+  const sortedLabels = [...data.labels].sort((a, b) => b.name.length - a.name.length);
+  for (const lbl of sortedLabels) {
+    if (containsWholePhrase(d, norm(lbl.name))) {
+      clauses.push(`@${escapeFilterEntityName(lbl.name)}`);
     }
   }
 

@@ -4,6 +4,7 @@ import {
   Archive,
   Calendar,
   CalendarDays,
+  CheckSquare,
   Filter,
   FolderKanban,
   Hash,
@@ -16,9 +17,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
-import { formatLongDateES, getTodayStr, toLocalDateFromIso } from './lib/dateUtils';
+import { useTodayStr } from './hooks/useTodayStr';
+import { formatLongDateES, toLocalDateFromIso } from './lib/dateUtils';
 import { evaluateFilterQuery } from './lib/filterEngine';
-import { getUpcomingTasks } from './lib/projectUtils';
+import { getActiveProjectIds, getUpcomingTasks } from './lib/projectUtils';
 import { sortTasks } from './lib/taskUtils';
 import type { CustomFilter, Priority, Project, ViewPreference } from './types/models';
 import { Sidebar } from './components/Sidebar';
@@ -64,6 +66,8 @@ const WorkspaceShell: React.FC = () => {
     toggleCompleteTask,
     updateTask,
     deleteTask,
+    selectionMode,
+    setSelectionMode,
   } = useApp();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -80,7 +84,7 @@ const WorkspaceShell: React.FC = () => {
 
   const [editingFilterModal, setEditingFilterModal] = useState<CustomFilter | null>(null);
 
-  const todayStr = getTodayStr();
+  const todayStr = useTodayStr();
 
   const viewKey = useMemo(() => {
     if (nav.kind === 'project') return `project:${nav.projectId}`;
@@ -106,16 +110,20 @@ const WorkspaceShell: React.FC = () => {
     nav.kind === 'filter' ||
     nav.kind === 'label';
 
+  const activeProjectIds = useMemo(() => getActiveProjectIds(data.projects), [data.projects]);
+
   const viewTasks = useMemo(() => {
     if (nav.kind === 'inbox') {
       return data.tasks.filter((t) => t.projectId === 'inbox');
     }
     if (nav.kind === 'today') {
       if (pref.viewLayout === 'calendar') {
-        // En modo calendario de Hoy mostrar todas las tareas con fecha para poder navegar entre días
-        return data.tasks.filter((t) => t.dueDate !== null);
+        return data.tasks.filter(
+          (t) => activeProjectIds.has(t.projectId) && t.dueDate !== null
+        );
       }
       return data.tasks.filter((t) => {
+        if (!activeProjectIds.has(t.projectId)) return false;
         if (t.completed) {
           return Boolean(t.completedAt && toLocalDateFromIso(t.completedAt) === todayStr);
         }
@@ -123,16 +131,19 @@ const WorkspaceShell: React.FC = () => {
       });
     }
     if (nav.kind === 'upcoming') {
-      return getUpcomingTasks(data.tasks, todayStr, true);
+      const activeTasks = data.tasks.filter((t) => activeProjectIds.has(t.projectId));
+      return getUpcomingTasks(activeTasks, todayStr, true);
     }
     if (nav.kind === 'project') {
       return data.tasks.filter((t) => t.projectId === nav.projectId);
     }
     if (nav.kind === 'label') {
-      return data.tasks.filter((t) => t.labelIds.includes(nav.labelId));
+      return data.tasks.filter(
+        (t) => activeProjectIds.has(t.projectId) && t.labelIds.includes(nav.labelId)
+      );
     }
     return [];
-  }, [data.tasks, nav, todayStr, pref.viewLayout]);
+  }, [data.tasks, activeProjectIds, nav, todayStr, pref.viewLayout]);
 
   const filterSegments = useMemo(() => {
     if (!activeFilter) return [];
@@ -141,10 +152,13 @@ const WorkspaceShell: React.FC = () => {
 
   const navigableTaskIds = useMemo(() => {
     if (nav.kind === 'filter') {
-      return filterSegments.flatMap((s) => s.tasks.filter((t) => !t.completed).map((t) => t.id));
+      return Array.from(
+        new Set(filterSegments.flatMap((s) => s.tasks.filter((t) => !t.completed).map((t) => t.id)))
+      );
     }
+    const presentIds = new Set(viewTasks.map((t) => t.id));
     return sortTasks(
-      viewTasks.filter((t) => !t.completed && t.parentId === null),
+      viewTasks.filter((t) => !t.completed && (!t.parentId || !presentIds.has(t.parentId))),
       pref.sortBy
     ).map((t) => t.id);
   }, [nav.kind, filterSegments, viewTasks, pref.sortBy]);
@@ -367,8 +381,8 @@ const WorkspaceShell: React.FC = () => {
         return (
           <div className="view-container">
             {filterHeader}
-            {filterSegments.map((seg) => (
-              <div key={seg.querySegment} className="task-section">
+            {filterSegments.map((seg, idx) => (
+              <div key={`${seg.querySegment}-${idx}`} className="task-section">
                 <div className="task-section-header">
                   <span className="task-section-title-btn">
                     {seg.title}{' '}
@@ -388,7 +402,7 @@ const WorkspaceShell: React.FC = () => {
                 ) : (
                   sortTasks(seg.tasks, pref.sortBy).map((t) => (
                     <TaskRow
-                      key={`${seg.querySegment}-${t.id}`}
+                      key={`${seg.querySegment}-${idx}-${t.id}`}
                       task={t}
                       focused={focusedTaskId === t.id}
                       reorderable={false}
@@ -430,6 +444,30 @@ const WorkspaceShell: React.FC = () => {
             showCompleted={pref.showCompleted}
             focusedTaskId={focusedTaskId}
           />
+        </div>
+      );
+    }
+
+    if (
+      (nav.kind === 'project' && !activeProject) ||
+      (nav.kind === 'filter' && !activeFilter) ||
+      (nav.kind === 'label' && !activeLabel)
+    ) {
+      return (
+        <div className="view-container">
+          <div className="empty-state" style={{ marginTop: 40 }}>
+            <p className="empty-state-title">Esta vista ya no está disponible</p>
+            <p className="empty-state-copy">
+              El elemento se ha eliminado o modificado desde otro dispositivo.
+            </p>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setNav({ kind: 'today' })}
+            >
+              Volver a Hoy
+            </button>
+          </div>
         </div>
       );
     }
@@ -537,6 +575,7 @@ const WorkspaceShell: React.FC = () => {
           showOverdueSection={nav.kind === 'today' || nav.kind === 'upcoming'}
           showProjectBadge={nav.kind !== 'project'}
           defaultDueDate={nav.kind === 'today' ? todayStr : null}
+          defaultLabelId={activeLabel?.id ?? null}
           focusedTaskId={focusedTaskId}
         />
       </div>
@@ -608,10 +647,23 @@ const WorkspaceShell: React.FC = () => {
 
           <div className="topbar-right">
             {isTaskListView && (
-              <ViewDisplayMenu
-                pref={pref}
-                onChange={(patch) => updateViewPref(viewKey, patch)}
-              />
+              <>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${selectionMode ? 'btn-secondary' : 'btn-ghost'}`}
+                  aria-pressed={selectionMode}
+                  aria-label="Seleccionar varias tareas"
+                  title="Seleccionar varias tareas"
+                  onClick={() => setSelectionMode((v) => !v)}
+                >
+                  <CheckSquare size={15} aria-hidden="true" />
+                  <span>{selectionMode ? 'Listo' : 'Seleccionar'}</span>
+                </button>
+                <ViewDisplayMenu
+                  pref={pref}
+                  onChange={(patch) => updateViewPref(viewKey, patch)}
+                />
+              </>
             )}
             {!cloudUser && (
               <button

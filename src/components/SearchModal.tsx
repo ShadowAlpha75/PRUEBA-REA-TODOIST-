@@ -41,6 +41,7 @@ export const SearchModal: React.FC = () => {
   const [query, setQuery] = useState('');
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [visibleTaskLimit, setVisibleTaskLimit] = useState(12);
 
   useFocusTrap(cardRef, searchOpen);
 
@@ -48,6 +49,7 @@ export const SearchModal: React.FC = () => {
     if (!searchOpen) return undefined;
     setQuery('');
     setActiveIndex(0);
+    setVisibleTaskLimit(12);
     return pushEscapeHandler(() => setSearchOpen(false));
   }, [searchOpen, setSearchOpen, pushEscapeHandler]);
 
@@ -85,13 +87,13 @@ export const SearchModal: React.FC = () => {
       : [];
 
     return {
-      tasks: matchedTasks.slice(0, 12),
+      tasks: matchedTasks.slice(0, visibleTaskLimit),
       totalTasks: matchedTasks.length,
       projects,
       filters,
       labels,
     };
-  }, [data, query, includeCompleted]);
+  }, [data, query, includeCompleted, visibleTaskLimit]);
 
   const quickActions = useMemo(() => {
     const base = [
@@ -176,6 +178,12 @@ export const SearchModal: React.FC = () => {
     setActiveIndex(0);
   }, [flatItems.length, query]);
 
+  useEffect(() => {
+    if (!searchOpen) return;
+    const activeEl = cardRef.current?.querySelector<HTMLElement>('.search-result-btn.active');
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex, searchOpen]);
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (flatItems.length === 0) return;
     if (e.key === 'ArrowDown') {
@@ -214,7 +222,6 @@ export const SearchModal: React.FC = () => {
             exit={{ opacity: 0, scale: 0.96, y: -6 }}
             transition={SPRING_UI}
             onClick={(e) => e.stopPropagation()}
-            onKeyDown={handleKeyDown}
           >
             <div
               style={{
@@ -229,13 +236,17 @@ export const SearchModal: React.FC = () => {
               <input
                 data-autofocus
                 type="text"
+                aria-label="Buscar tareas, comentarios, archivos o proyectos"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setVisibleTaskLimit(12);
+                }}
+                onKeyDown={handleKeyDown}
                 placeholder="Buscar tareas, comentarios, archivos de Drive o proyectos..."
                 style={{
                   flex: 1,
                   border: 'none',
-                  outline: 'none',
                   background: 'transparent',
                   fontSize: 'var(--text-heading)',
                 }}
@@ -476,6 +487,17 @@ export const SearchModal: React.FC = () => {
                       </button>
                     );
                   })
+                )}
+                {results.totalTasks > results.tasks.length && (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: '8px 10px 4px' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setVisibleTaskLimit((prev) => prev + 20)}
+                    >
+                      Mostrar más ({results.totalTasks - results.tasks.length} restantes)
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

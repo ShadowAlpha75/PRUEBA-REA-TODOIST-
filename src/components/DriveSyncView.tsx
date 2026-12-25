@@ -61,6 +61,10 @@ export const DriveSyncView: React.FC = () => {
   const todayStr = getTodayStr();
 
   useEffect(() => {
+    setClientIdInput(data.settings.googleDrive.clientId ?? '');
+  }, [data.settings.googleDrive.clientId]);
+
+  useEffect(() => {
     void loadGoogleIdentityScript().catch(() => {
       // Se reintentará al pulsar Conectar Google Drive
     });
@@ -342,6 +346,32 @@ export const DriveSyncView: React.FC = () => {
                 </button>
               </>
             )}
+          </div>
+
+          <div className="toggle-row" style={{ marginBottom: 12 }}>
+            <div className="toggle-row-text">
+              <span className="toggle-row-title">Copia automática mientras Drive esté conectado</span>
+              <span className="toggle-row-desc">
+                Actualiza el respaldo en Drive tras tus cambios (con espera breve).
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={data.settings.googleDrive.autoBackup}
+              aria-label="Copia automática en Google Drive"
+              className="toggle-switch"
+              onClick={() =>
+                updateSettings({
+                  googleDrive: {
+                    ...data.settings.googleDrive,
+                    autoBackup: !data.settings.googleDrive.autoBackup,
+                  },
+                })
+              }
+            >
+              <span className="toggle-switch-thumb" />
+            </button>
           </div>
 
           <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>

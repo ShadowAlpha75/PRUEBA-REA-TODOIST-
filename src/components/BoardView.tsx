@@ -54,7 +54,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const dragRef = useRef<BoardDragState | null>(null);
   const suppressClickRef = useRef(false);
 
-  const filtered = tasks.filter((t) => t.parentId === null && (showCompleted || !t.completed));
+  const presentIds = new Set(tasks.map((t) => t.id));
+  const filtered = tasks.filter(
+    (t) => (!t.parentId || !presentIds.has(t.parentId)) && (showCompleted || !t.completed)
+  );
   const sorted = sortTasks(filtered, sortBy);
   const effectiveGroup: GroupBy =
     groupBy === 'default' && !projectIdForSections ? 'priority' : groupBy;
@@ -173,6 +176,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
           ? colKey.slice(5)
           : projectIdForSections ?? 'inbox',
       sectionId: effectiveGroup === 'default' ? sectionId ?? null : null,
+      dueDate:
+        effectiveGroup === 'date' &&
+        colKey.startsWith('date:') &&
+        colKey !== 'date:none' &&
+        colKey !== 'date:overdue'
+          ? colKey.slice(5)
+          : null,
       priority:
         effectiveGroup === 'priority' && colKey.startsWith('p')
           ? (Number(colKey[1]) as Priority)

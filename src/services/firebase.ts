@@ -63,8 +63,13 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID || firebaseAppletConfig.appId,
 };
 
+const envDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim();
 const firestoreDatabaseId =
-  firebaseAppletConfig.firestoreDatabaseId || undefined;
+  envDatabaseId ||
+  (firebaseConfig.projectId === firebaseAppletConfig.projectId
+    ? firebaseAppletConfig.firestoreDatabaseId
+    : undefined) ||
+  undefined;
 
 export function isFirebaseConfigured(): boolean {
   return Boolean(

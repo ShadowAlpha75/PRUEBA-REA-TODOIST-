@@ -97,6 +97,8 @@ export const TaskDetailDrawer: React.FC = () => {
   const parentTask = task?.parentId
     ? data.tasks.find((t) => t.id === task.parentId) ?? null
     : null;
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const descInputRef = useRef<HTMLTextAreaElement>(null);
 
   useFocusTrap(panelRef, Boolean(task) && isMobile);
 
@@ -141,6 +143,22 @@ export const TaskDetailDrawer: React.FC = () => {
     }
     return () => flushDrafts();
   }, [task?.id]);
+
+  // Sincronizar cambios externos cuando los campos no tienen foco
+  useEffect(() => {
+    if (!task) return;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (activeEl !== titleInputRef.current && task.title !== originalTitleRef.current) {
+      originalTitleRef.current = task.title;
+      draftTitleRef.current = task.title;
+      setDraftTitle(task.title);
+    }
+    if (activeEl !== descInputRef.current && task.description !== originalDescRef.current) {
+      originalDescRef.current = task.description;
+      draftDescRef.current = task.description;
+      setDraftDescription(task.description);
+    }
+  }, [task?.id, task?.updatedAt, task?.title, task?.description]);
 
   useEffect(() => {
     if (!task) return undefined;
@@ -251,6 +269,7 @@ export const TaskDetailDrawer: React.FC = () => {
   // Gestos swipe-to-dismiss en móvil
   const onPointerDownHeader = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMobile) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     swipeStartRef.current = { x: e.clientX, y: e.clientY };
     velRef.current.reset();
     velRef.current.add(e.clientX, e.clientY);
@@ -343,7 +362,14 @@ export const TaskDetailDrawer: React.FC = () => {
                   className="icon-btn sm"
                   aria-label="Eliminar tarea"
                   title="Eliminar tarea"
-                  onClick={() => deleteTask(task.id)}
+                  onClick={() => {
+                    if (debounceTimerRef.current) {
+                      window.clearTimeout(debounceTimerRef.current);
+                      debounceTimerRef.current = null;
+                    }
+                    activeTaskIdRef.current = null;
+                    deleteTask(task.id);
+                  }}
                 >
                   <Trash2 size={16} />
                 </button>
@@ -372,6 +398,7 @@ export const TaskDetailDrawer: React.FC = () => {
                 </button>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <input
+                    ref={titleInputRef}
                     className="quick-add-title-input"
                     aria-label="Título de la tarea"
                     maxLength={500}
@@ -392,6 +419,7 @@ export const TaskDetailDrawer: React.FC = () => {
                     }}
                   />
                   <textarea
+                    ref={descInputRef}
                     className="textarea"
                     aria-label="Descripción de la tarea"
                     maxLength={5000}

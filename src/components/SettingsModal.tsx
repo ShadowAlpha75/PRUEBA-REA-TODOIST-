@@ -26,12 +26,18 @@ export const SettingsModal: React.FC = () => {
   } = useApp();
   const cardRef = useRef<HTMLDivElement>(null);
   const [displayNameDraft, setDisplayNameDraft] = useState(data.settings.displayName);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'denied'
+  );
   const nameDebounceRef = useRef<number | null>(null);
 
   useFocusTrap(cardRef, settingsModalOpen);
 
   useEffect(() => {
     setDisplayNameDraft(data.settings.displayName);
+    if (settingsModalOpen && typeof Notification !== 'undefined') {
+      setNotifPermission(Notification.permission);
+    }
   }, [data.settings.displayName, settingsModalOpen]);
 
   useEffect(() => {
@@ -255,6 +261,38 @@ export const SettingsModal: React.FC = () => {
                     <span className="toggle-switch-thumb" />
                   </button>
                 </div>
+
+                {typeof Notification !== 'undefined' && (
+                  <div className="toggle-row">
+                    <div className="toggle-row-text">
+                      <span className="toggle-row-title">Notificaciones del navegador</span>
+                      <span className="toggle-row-desc">
+                        {notifPermission === 'granted'
+                          ? 'Permitidas para recordatorios.'
+                          : notifPermission === 'denied'
+                            ? 'Bloqueadas en la configuración del navegador.'
+                            : 'Actívalas para recibir avisos con la pestaña en segundo plano.'}
+                      </span>
+                    </div>
+                    {notifPermission === 'default' ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          void Notification.requestPermission().then((res) =>
+                            setNotifPermission(res)
+                          );
+                        }}
+                      >
+                        Activar
+                      </button>
+                    ) : (
+                      <span className={`chip ${notifPermission === 'granted' ? 'success' : 'warning'}`}>
+                        {notifPermission === 'granted' ? 'Activas' : 'Bloqueadas'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {!isInstalledPwa && (
@@ -316,12 +354,16 @@ export const SettingsModal: React.FC = () => {
                   <span className="kbd">{modKey}+Z</span>
                   <span>Mover foco entre tareas</span>
                   <span className="kbd">J / K</span>
+                  <span>Abrir tarea enfocada</span>
+                  <span className="kbd">Enter</span>
                   <span>Completar tarea enfocada</span>
                   <span className="kbd">X</span>
                   <span>Cambiar prioridad</span>
                   <span className="kbd">1 - 4</span>
                   <span>Posponer para hoy</span>
                   <span className="kbd">T</span>
+                  <span>Eliminar tarea enfocada</span>
+                  <span className="kbd">Delete / Retroceso</span>
                   <span>Cerrar capa superior</span>
                   <span className="kbd">Esc</span>
                 </div>

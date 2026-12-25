@@ -42,6 +42,39 @@ export interface TaskGroup {
   tasks: Task[];
 }
 
+/**
+ * Devuelve todos los IDs de subtareas descendientes (sin incluir las raíces),
+ * con protección frente a ciclos en datos importados.
+ */
+export function getDescendantTaskIds(rootIds: Iterable<string>, tasks: Task[]): Set<string> {
+  const childrenByParent = new Map<string, string[]>();
+  for (const t of tasks) {
+    if (!t.parentId) continue;
+    const arr = childrenByParent.get(t.parentId);
+    if (arr) arr.push(t.id);
+    else childrenByParent.set(t.parentId, [t.id]);
+  }
+
+  const roots = new Set<string>(rootIds);
+  const visited = new Set<string>(roots);
+  const descendants = new Set<string>();
+  const queue = Array.from(roots);
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const kids = childrenByParent.get(cur);
+    if (!kids) continue;
+    for (const kid of kids) {
+      if (visited.has(kid)) continue;
+      visited.add(kid);
+      descendants.add(kid);
+      queue.push(kid);
+    }
+  }
+
+  return descendants;
+}
+
 export function groupTasks(
   tasks: Task[],
   groupBy: GroupBy,
@@ -88,13 +121,16 @@ export function groupTasks(
 
   if (groupBy === 'label') {
     const out: TaskGroup[] = [];
+    const validLabelIds = new Set(data.labels.map((l) => l.id));
     for (const lbl of data.labels) {
       const matching = tasks.filter((t) => t.labelIds.includes(lbl.id));
       if (matching.length > 0) {
         out.push({ key: `lbl:${lbl.id}`, label: `@${lbl.name}`, color: lbl.color, tasks: matching });
       }
     }
-    const unlabeled = tasks.filter((t) => t.labelIds.length === 0);
+    const unlabeled = tasks.filter(
+      (t) => t.labelIds.length === 0 || !t.labelIds.some((id) => validLabelIds.has(id))
+    );
     if (unlabeled.length > 0) {
       out.push({ key: 'lbl:none', label: 'Sin etiquetas', tasks: unlabeled });
     }

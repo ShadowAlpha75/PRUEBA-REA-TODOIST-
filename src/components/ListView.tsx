@@ -3,10 +3,11 @@ import { AnimatePresence, motion } from 'motion/react';
 import { CalendarClock, CheckCircle2, ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useClickOutside } from '../hooks/useClickOutside';
-import { addDays, getTodayStr } from '../lib/dateUtils';
+import { useTodayStr } from '../hooks/useTodayStr';
+import { addDays } from '../lib/dateUtils';
 import { SPRING_UI } from '../lib/physics';
 import { groupTasks, sortTasks } from '../lib/taskUtils';
-import type { GroupBy, SortBy, Task } from '../types/models';
+import type { GroupBy, Priority, SortBy, Task } from '../types/models';
 import { TaskRow } from './TaskRow';
 
 interface ListViewProps {
@@ -18,6 +19,7 @@ interface ListViewProps {
   showOverdueSection?: boolean;
   showProjectBadge?: boolean;
   defaultDueDate?: string | null;
+  defaultLabelId?: string | null;
   focusedTaskId?: string | null;
 }
 
@@ -45,6 +47,7 @@ export const ListView: React.FC<ListViewProps> = ({
   showOverdueSection = false,
   showProjectBadge = true,
   defaultDueDate = null,
+  defaultLabelId = null,
   focusedTaskId = null,
 }) => {
   const {
@@ -60,6 +63,7 @@ export const ListView: React.FC<ListViewProps> = ({
   } = useApp();
 
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(new Set());
+  const [animatingKeys, setAnimatingKeys] = useState<Set<string>>(new Set());
   const [addingSection, setAddingSection] = useState(false);
   const [sectionName, setSectionName] = useState('');
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
@@ -73,9 +77,10 @@ export const ListView: React.FC<ListViewProps> = ({
 
   useClickOutside(rescheduleRef, () => setRescheduleOpen(false), rescheduleOpen);
 
-  const todayStr = getTodayStr();
+  const todayStr = useTodayStr();
 
-  const topTasks = tasks.filter((t) => t.parentId === null);
+  const presentIds = new Set(tasks.map((t) => t.id));
+  const topTasks = tasks.filter((t) => !t.parentId || !presentIds.has(t.parentId));
   const activeTasks = topTasks.filter((t) => !t.completed);
   const completedTasks = topTasks.filter((t) => t.completed);
 
@@ -92,6 +97,21 @@ export const ListView: React.FC<ListViewProps> = ({
 
   const sortedMain = sortTasks(mainTasks, sortBy);
   const groups = groupTasks(sortedMain, groupBy, data, projectIdForSections);
+  const orderedVisibleIds = [
+    ...overdueTasks.map((t) => t.id),
+    ...groups.flatMap((g) => g.tasks.map((t) => t.id)),
+  ];
+
+  const markAnimating = (key: string, active: boolean) => {
+    setAnimatingKeys((prev) => {
+      const has = prev.has(key);
+      if (active === has) return prev;
+      const next = new Set(prev);
+      if (active) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
 
   const toggleKey = (key: string) => {
     setCollapsedKeys((prev) => {
@@ -205,16 +225,37 @@ export const ListView: React.FC<ListViewProps> = ({
 
   const handleInlineSubmit = (
     e: React.FormEvent,
+    groupKey: string,
     groupSectionId?: string | null
   ) => {
     e.preventDefault();
     const clean = inlineTitle.trim();
     if (!clean) return;
+    const projectId = groupKey.startsWith('proj:')
+      ? groupKey.slice(5)
+      : projectIdForSections ?? 'inbox';
+    const priority =
+      groupKey === 'p1' || groupKey === 'p2' || groupKey === 'p3' || groupKey === 'p4'
+        ? (Number(groupKey[1]) as Priority)
+        : undefined;
+    const dueDate = groupKey.startsWith('date:')
+      ? groupKey.slice(5) === 'none' || groupKey.slice(5) === 'overdue'
+        ? defaultDueDate
+        : groupKey.slice(5)
+      : defaultDueDate;
+    const labelIds =
+      groupKey.startsWith('lbl:') && groupKey.slice(4) !== 'none'
+        ? [groupKey.slice(4)]
+        : defaultLabelId
+          ? [defaultLabelId]
+          : undefined;
     addTask({
       title: clean,
-      projectId: projectIdForSections ?? 'inbox',
+      projectId,
       sectionId: groupSectionId ?? null,
-      dueDate: defaultDueDate,
+      dueDate,
+      priority,
+      labelIds,
     });
     setInlineTitle('');
     window.requestAnimationFrame(() => inlineInputRef.current?.focus());
@@ -242,6 +283,7 @@ export const ListView: React.FC<ListViewProps> = ({
             <button
               type="button"
               className="task-section-title-btn overdue"
+              aria-expanded={!collapsedKeys.has('overdue')}
               onClick={() => toggleKey('overdue')}
             >
               {collapsedKeys.has('overdue') ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
@@ -252,6 +294,7 @@ export const ListView: React.FC<ListViewProps> = ({
                 type="button"
                 className="btn btn-ghost btn-sm"
                 style={{ color: 'var(--accent-text)' }}
+                aria-expanded={rescheduleOpen}
                 onClick={() => setRescheduleOpen((v) => !v)}
               >
                 <CalendarClock size={14} aria-hidden="true" /> Reprogramar
@@ -317,7 +360,9 @@ export const ListView: React.FC<ListViewProps> = ({
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
                 transition={SPRING_UI}
-                style={{ overflow: 'hidden' }}
+                onAnimationStart={() => markAnimating('overdue', true)}
+                onAnimationComplete={() => markAnimating('overdue', false)}
+                style={{ overflow: animatingKeys.has('overdue') ? 'hidden' : 'visible' }}
               >
                 {overdueTasks.map((t) => (
                   <TaskRow
@@ -325,6 +370,8 @@ export const ListView: React.FC<ListViewProps> = ({
                     task={t}
                     showProject={showProjectBadge}
                     focused={focusedTaskId === t.id}
+                    reorderable={sortBy === 'manual'}
+                    orderedVisibleIds={orderedVisibleIds}
                     dropIndicator={
                       dragState?.active && dragState.targetTaskId === t.id
                         ? dragState.targetPos
@@ -366,6 +413,7 @@ export const ListView: React.FC<ListViewProps> = ({
                   type="button"
                   className="task-section-title-btn"
                   style={group.color ? { color: group.color } : undefined}
+                  aria-expanded={!isCollapsed}
                   onClick={() => {
                     if (secObj) updateSection(secObj.id, { collapsed: !secObj.collapsed });
                     else toggleKey(group.key);
@@ -396,7 +444,9 @@ export const ListView: React.FC<ListViewProps> = ({
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                   transition={SPRING_UI}
-                  style={{ overflow: 'hidden' }}
+                  onAnimationStart={() => markAnimating(group.key, true)}
+                  onAnimationComplete={() => markAnimating(group.key, false)}
+                  style={{ overflow: animatingKeys.has(group.key) ? 'hidden' : 'visible' }}
                 >
                   {group.tasks.map((task) => (
                     <TaskRow
@@ -404,6 +454,8 @@ export const ListView: React.FC<ListViewProps> = ({
                       task={task}
                       showProject={showProjectBadge}
                       focused={focusedTaskId === task.id}
+                      reorderable={sortBy === 'manual'}
+                    orderedVisibleIds={orderedVisibleIds}
                       dropIndicator={
                         dragState?.active && dragState.targetTaskId === task.id
                           ? dragState.targetPos
@@ -415,7 +467,7 @@ export const ListView: React.FC<ListViewProps> = ({
 
                   {inlineAddKey === group.key ? (
                     <form
-                      onSubmit={(e) => handleInlineSubmit(e, group.sectionId)}
+                      onSubmit={(e) => handleInlineSubmit(e, group.key, group.sectionId)}
                       style={{
                         display: 'flex',
                         gap: 8,
@@ -428,6 +480,8 @@ export const ListView: React.FC<ListViewProps> = ({
                         ref={inlineInputRef}
                         autoFocus
                         className="input"
+                        maxLength={500}
+                        aria-label="Nueva tarea"
                         style={{ flex: 1, minWidth: 200 }}
                         value={inlineTitle}
                         onChange={(e) => setInlineTitle(e.target.value)}

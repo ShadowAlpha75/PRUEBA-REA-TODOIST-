@@ -19,6 +19,10 @@ export function getDescendantProjectIds(projectId: string, projects: Project[]):
   return ids;
 }
 
+export function getActiveProjectIds(projects: Project[]): Set<string> {
+  return new Set(projects.filter((p) => !p.archived).map((p) => p.id));
+}
+
 /**
  * Comprueba si asignar `candidateParentId` como padre de `projectId` crearía un ciclo.
  */

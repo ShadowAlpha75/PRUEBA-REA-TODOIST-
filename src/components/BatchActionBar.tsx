@@ -20,9 +20,11 @@ export const BatchActionBar: React.FC = () => {
 
   const handleDelete = () => {
     requestConfirm({
-      title: `Eliminar ${count} tareas`,
+      title: count === 1 ? 'Eliminar 1 tarea' : `Eliminar ${count} tareas`,
       message:
-        'Las tareas seleccionadas y sus subtareas se eliminarán de la lista. Podrás deshacerlo inmediatamente.',
+        count === 1
+          ? 'La tarea seleccionada y sus subtareas se eliminarán de la lista. Podrás deshacerlo inmediatamente.'
+          : 'Las tareas seleccionadas y sus subtareas se eliminarán de la lista. Podrás deshacerlo inmediatamente.',
       confirmLabel: 'Eliminar',
       danger: true,
       onConfirm: batchDeleteTasks,
@@ -41,7 +43,9 @@ export const BatchActionBar: React.FC = () => {
           exit={{ opacity: 0, y: 14, x: '-50%', scale: 0.96 }}
           transition={SPRING_UI}
         >
-          <span className="batch-count tabular-nums">{count} seleccionadas</span>
+          <span className="batch-count tabular-nums">
+            {count === 1 ? '1 seleccionada' : `${count} seleccionadas`}
+          </span>
 
           <button type="button" className="btn btn-primary btn-sm" onClick={batchCompleteTasks}>
             <CheckCircle2 size={14} aria-hidden="true" />

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tasks-done-v2';
+const CACHE_NAME = 'tasks-done-v3';
 
 const scopeUrl = (path) => new URL(path, self.registration.scope).toString();
 
@@ -8,6 +8,8 @@ const PRECACHE_PATHS = [
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon.png',
   './icons/icon.svg',
 ];
 
@@ -58,14 +60,36 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(scopeUrl('./index.html')).then((hit) => hit || caches.match(scopeUrl('./'))))
+        .catch(() =>
+          caches.match(scopeUrl('./index.html')).then((hit) => {
+            if (hit) return hit;
+            return caches
+              .match(scopeUrl('./'))
+              .then((rootHit) => rootHit || new Response('', { status: 503, statusText: 'Offline' }));
+          })
+        )
     );
     return;
   }
 
   // No cachear el propio Service Worker ni el manifiesto de forma obsoleta
   if (url.pathname.endsWith('/sw.js') || url.pathname.endsWith('/manifest.webmanifest')) {
-    event.respondWith(fetch(request).catch(() => caches.match(request)));
+    event.respondWith(
+      fetch(request).catch(
+        () => caches.match(request).then((hit) => hit || new Response('', { status: 503, statusText: 'Offline' }))
+      )
+    );
+    return;
+  }
+
+  const isStaticAsset =
+    url.pathname.includes('/assets/') || url.pathname.includes('/icons/');
+  if (!isStaticAsset) {
+    event.respondWith(
+      fetch(request).catch(
+        () => caches.match(request).then((hit) => hit || new Response('', { status: 503, statusText: 'Offline' }))
+      )
+    );
     return;
   }
 
@@ -80,7 +104,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(() => cached || new Response('', { status: 503, statusText: 'Offline' }));
       return cached || networkFetch;
     })
   );
