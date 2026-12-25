@@ -293,7 +293,7 @@ const WorkspaceShell: React.FC = () => {
           return navigableTaskIds[(idx - 1 + navigableTaskIds.length) % navigableTaskIds.length];
         });
       } else if (focusedTaskId && key === 'enter') {
-        if (target?.closest('button, a, [role="button"]')) return;
+        if (target instanceof Element && target.closest('button, a, [role="button"]')) return;
         e.preventDefault();
         setSelectedTaskId(focusedTaskId);
       } else if (focusedTaskId && key === 'x') {
